@@ -9,6 +9,7 @@
 ## 功能
 
 - **概览**：处理器 / 内存 / 存储 / 网络四张指标卡，CPU 负载曲线、内存环形仪表、系统概要与网络吞吐。
+- **基本信息**：AIDA 风格的整机清单——型号、操作系统（含版本号与 26H2 之类的功能更新标识）、处理器、主板与 BIOS、内存条规格、主硬盘、主显卡、显示器、网卡、声卡与电池；下方另有内存插槽、存储设备、显示音频与固件明细。
 - **全部硬件**：按类别浏览本机检测到的所有硬件型号——处理器、内存、图形处理器、存储设备、网络适配器，以及主板与 BIOS 信息。
 - **处理器**：型号、厂商、架构、物理/逻辑核心数、基准频率，总体使用率曲线，以及每个核心的实时负载。
 - **内存**：物理内存占用、可用容量、使用率曲线，交换分区使用情况。
@@ -60,7 +61,11 @@ cargo build --release
 
 ## 数据来源
 
-硬件数据由 [`sysinfo`](https://crates.io/crates/sysinfo) 0.40 采集，窗口与界面由 [`cpui`](https://crates.io/crates/cpui) 0.1.3 渲染。主板、整机与 BIOS 型号来自 DMI/SMBIOS：Linux 下读取 `/sys/class/dmi/id/`，其他平台暂不提供。
+硬件数据由 [`sysinfo`](https://crates.io/crates/sysinfo) 0.40 采集，窗口与界面由 [`cpui`](https://crates.io/crates/cpui) 0.1.3 渲染。
+
+整机型号、内存条厂商与频率、硬盘型号、独显显存、显示器面板、声卡与电池这些 sysinfo 覆盖不到的细节，在 Windows 上通过一次 PowerShell 调用批量读取 WMI/CIM（`Win32_ComputerSystem`、`Win32_PhysicalMemory`、`Win32_DiskDrive`、`Win32_VideoController`、`WmiMonitorID` 等）获得，脚本结果按 `key|value` 写入临时文件后由 Rust 解析。这次调用在后台线程执行，界面不会因此卡住，取不到时对应条目退回 sysinfo 数据。
+
+主板、整机与 BIOS 型号在 Linux 下读取 `/sys/class/dmi/id/`，Windows 下同样来自 WMI。
 
 ## 实现要点
 
@@ -68,6 +73,7 @@ cargo build --release
 - **低频重绘**：后台线程每秒唤醒一次界面，而不是持续 60 FPS 重绘，空闲时 CPU 占用很低。
 - **自绘图表**：面积曲线、环形仪表、进度条都通过 CPUI 的画布 API（矩形、线段、圆、文本）绘制，不引入额外图形库。
 - **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体。
+- **零新增依赖的 WMI**：把 PowerShell 脚本编码成 UTF-16LE Base64 交给 `-EncodedCommand` 执行，避免引入 WMI 绑定库，也绕开了控制台代码页导致的乱码。
 
 ## 项目结构
 
@@ -75,8 +81,9 @@ cargo build --release
 src/
 ├── main.rs      # 入口：窗口选项、主题、应用图标
 ├── app.rs       # 应用状态、数据采集、刷新节奏、页面路由
-├── pages.rs     # 侧边栏、顶部工具栏与七个页面
+├── pages.rs     # 侧边栏、顶部工具栏与八个页面
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
+├── summary.rs   # 整机明细（Windows WMI/CIM，后台采集）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
 └── format.rs    # 字节/速率/时长/日期/百分比等格式化
 ```
@@ -86,9 +93,15 @@ src/
 启动时可用环境变量直接打开某个页面，便于截图或调试：
 
 ```bash
-HW_INFO_TAB=2 cargo run   # 0 概览 · 1 全部硬件 · 2 处理器 · 3 内存 · 4 存储 · 5 网络 · 6 系统
+HW_INFO_TAB=1 cargo run   # 0 概览 · 1 基本信息 · 2 全部硬件 · 3 处理器 · 4 内存 · 5 存储 · 6 网络 · 7 系统
+```
+
+采集函数附带一个可选的集成测试，真实跑一次 WMI，用来确认脚本与解析在本机可用：
+
+```bash
+cargo test -- --ignored --nocapture
 ```
 
 ## 版本
 
-v0.1.0
+v0.1.1

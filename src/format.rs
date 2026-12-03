@@ -100,6 +100,31 @@ pub fn fmt_uint(value: u64) -> String {
     out
 }
 
+/// 厂商标称容量的十进制写法（512 GB / 1 TB），与硬盘型号的标注一致。
+///
+/// 系统里报的是 1024 进制容量（512 GB 的盘显示 477 GB），这里换算成
+/// 硬盘包装上印的数字，便于与型号对应。
+pub fn fmt_capacity_decimal(bytes: u64) -> String {
+    let gigabytes = bytes as f64 / 1_000_000_000.0;
+    if gigabytes >= 1000.0 {
+        let text = format!("{:.1}", gigabytes / 1000.0);
+        format!("{} TB", text.trim_end_matches(".0"))
+    } else {
+        format!("{gigabytes:.0} GB")
+    }
+}
+
+/// 网络链路协商速率（bit/s）。
+pub fn fmt_link_speed(bits_per_second: u64) -> String {
+    if bits_per_second >= 1_000_000_000 {
+        format!("{:.1} Gbps", bits_per_second as f64 / 1e9)
+    } else if bits_per_second >= 1_000_000 {
+        format!("{:.0} Mbps", bits_per_second as f64 / 1e6)
+    } else {
+        format!("{} bps", bits_per_second)
+    }
+}
+
 /// 磁盘类型的中文名称。
 pub fn disk_kind(kind: &sysinfo::DiskKind) -> &'static str {
     match kind {

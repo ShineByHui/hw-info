@@ -6,6 +6,7 @@ mod app;
 mod dmi;
 mod format;
 mod pages;
+mod summary;
 mod ui_kit;
 
 use cpui::{Appearance, Bitmap, Color, Options, Theme};

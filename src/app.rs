@@ -14,6 +14,7 @@ pub const HISTORY: usize = 120;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
+    Basic,
     Hardware,
     Cpu,
     Memory,
@@ -23,8 +24,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Overview,
+        Tab::Basic,
         Tab::Hardware,
         Tab::Cpu,
         Tab::Memory,
@@ -36,6 +38,7 @@ impl Tab {
     pub fn title(self) -> &'static str {
         match self {
             Tab::Overview => "概览",
+            Tab::Basic => "基本信息",
             Tab::Hardware => "全部硬件",
             Tab::Cpu => "处理器",
             Tab::Memory => "内存",
@@ -48,6 +51,7 @@ impl Tab {
     pub fn subtitle(self) -> &'static str {
         match self {
             Tab::Overview => "本机硬件与系统状态的实时概览",
+            Tab::Basic => "整机型号、主板、内存条与显示音频的详细规格",
             Tab::Hardware => "逐个列出本机检测到的硬件设备与型号",
             Tab::Cpu => "处理器型号、频率与各核心负载",
             Tab::Memory => "物理内存与交换空间的使用情况",
@@ -60,6 +64,7 @@ impl Tab {
     pub fn icon(self) -> IconName {
         match self {
             Tab::Overview => IconName::Monitor,
+            Tab::Basic => IconName::Laptop,
             Tab::Hardware => IconName::ListTree,
             Tab::Cpu => IconName::Cpu,
             Tab::Memory => IconName::Layers,
@@ -118,6 +123,11 @@ pub struct HwApp {
     pub info: StaticInfo,
     /// 主板与固件的型号信息（仅部分平台可读取）。
     pub dmi: Option<crate::dmi::DmiInfo>,
+    /// 整机型号级明细（Windows 下由 WMI 提供）。
+    pub summary: Option<crate::summary::Summary>,
+    /// 整机明细是否仍在后台采集中。
+    pub summary_loading: bool,
+    summary_rx: Option<std::sync::mpsc::Receiver<crate::summary::Summary>>,
 
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
@@ -153,6 +163,9 @@ impl HwApp {
         let gpus = Gpus::new_with_refreshed_list().ok();
         let info = StaticInfo::collect(&sys);
         let dmi = crate::dmi::read();
+        // 整机明细要启动一次 PowerShell，放到后台线程，先渲染界面。
+        let summary_rx = crate::summary::spawn();
+        let summary_loading = summary_rx.is_some();
 
         let cpu = sys.global_cpu_usage();
         // 用基线值填满历史，让曲线从启动那一刻起就铺满整个宽度。
@@ -180,6 +193,9 @@ impl HwApp {
             gpus,
             info,
             dmi,
+            summary: None,
+            summary_loading,
+            summary_rx,
             cpu_history,
             mem_history,
             rx_history: VecDeque::from(vec![0.0f32; HISTORY]),
@@ -214,8 +230,30 @@ impl HwApp {
         });
     }
 
-    fn refresh(&mut self, now: Instant) {
-        let dt = now
+    /// 后台采集完成后取回结果；通道断开说明采集失败，不再等待。
+    fn poll_summary(&mut self) {
+        let Some(rx) = self.summary_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(summary) => {
+                // Windows 没有 DMI 目录，用 WMI 读到的固件信息补上。
+                if self.dmi.is_none() {
+                    self.dmi = summary.to_dmi();
+                }
+                self.summary = Some(summary);
+                self.summary_loading = false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.summary_rx = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.summary_loading = false;
+            }
+        }
+    }
+
+    fn refresh(&mut self, now: Instant) {        let dt = now
             .duration_since(self.last_tick)
             .as_secs_f64()
             .clamp(0.2, 60.0);
@@ -360,6 +398,7 @@ impl HwApp {
 impl App for HwApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.start_ticker(ui);
+        self.poll_summary();
 
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
         if self.force_refresh || (due && !self.paused) {
