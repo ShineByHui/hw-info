@@ -1,0 +1,1081 @@
+//! 主界面：侧边导航、顶部控制栏，以及七个硬件信息页面。
+
+use cpui::{Color, IconName, Sizing, Style, Theme, Ui};
+
+use crate::app::{HwApp, Tab};
+use crate::format::{
+    disk_kind, fmt_bytes, fmt_percent, fmt_rate, fmt_uint, fmt_uptime, fmt_unix_utc, load_color,
+};
+use crate::ui_kit::{area_chart, card_title, icon_badge, kv, metric, ring_gauge, stat_tile, usage_bar};
+
+/// 可选的刷新间隔。
+static INTERVALS: [(u32, &str); 3] = [(1, "1 秒"), (2, "2 秒"), (5, "5 秒")];
+
+/// 应用根布局。
+pub fn draw(app: &mut HwApp, ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    ui.row().fill().children(|ui| {
+        sidebar(app, ui, &theme);
+        let _ = ui.container(Style::column().w(1.0).h_fill().bg(theme.border));
+        content(app, ui, &theme);
+    });
+}
+
+/// 左侧导航栏。
+fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    ui.column()
+        .w(224)
+        .h_fill()
+        .p(14)
+        .gap(2)
+        .bg(t.surface)
+        .children(|ui| {
+            ui.row()
+                .gap(10)
+                .items_center()
+                .px(6)
+                .pt(4)
+                .pb(16)
+                .children(|ui| {
+                    icon_badge(ui, t, IconName::Cpu, t.accent, 34.0);
+                    ui.column().gap(1).children(|ui| {
+                        ui.text("系统硬件信息").font_semibold().text_size(15.0);
+                        ui.text("HARDWARE INFO")
+                            .text_size(9.5)
+                            .text_color(t.muted_foreground);
+                    });
+                });
+
+            ui.sidebar_label("导航");
+            for tab in Tab::ALL {
+                ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+            }
+
+            ui.spacer();
+
+            ui.column()
+                .gap(5)
+                .p(10)
+                .bg(t.muted)
+                .rounded(t.radius_sm)
+                .children(|ui| {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        let color = if app.paused { t.warning } else { t.success };
+                        let _ = ui.canvas(8.0, 8.0).paint(move |p| {
+                            p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, color);
+                        });
+                        ui.text(if app.paused { "已暂停" } else { "自动刷新中" })
+                            .text_sm()
+                            .font_medium();
+                    });
+                    ui.text(format!("每 {} 秒更新 · v0.1.0", app.interval))
+                        .text_sm()
+                        .text_color(t.muted_foreground);
+                });
+        });
+}
+
+/// 右侧内容区：标题栏 + 可滚动页面。
+fn content(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    ui.column().fill().p(22).gap(16).children(|ui| {
+        header(app, ui, t);
+        let tab = app.tab;
+        ui.scroll()
+            .w_fill()
+            .h_fill()
+            .gap(16)
+            .children(|ui| match tab {
+                Tab::Overview => overview(app, ui, t),
+                Tab::Hardware => hardware_page(app, ui, t),
+                Tab::Cpu => cpu_page(app, ui, t),
+                Tab::Memory => memory_page(app, ui, t),
+                Tab::Storage => storage_page(app, ui, t),
+                Tab::Network => network_page(app, ui, t),
+                Tab::System => system_page(app, ui, t),
+            });
+    });
+}
+
+/// 页面标题与实时控制。
+fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    ui.row()
+        .w_fill()
+        .justify_between()
+        .items_end()
+        .gap(16)
+        .children(|ui| {
+            ui.column().gap(4).children(|ui| {
+                ui.text(app.tab.title()).text_size(23.0).font_semibold();
+                ui.text(app.tab.subtitle())
+                    .text_sm()
+                    .text_color(t.muted_foreground);
+            });
+
+            ui.row().gap(8).items_center().children(|ui| {
+                if app.paused {
+                    let _ = ui.badge("已暂停").warning();
+                } else {
+                    let _ = ui.badge("实时").success();
+                }
+                let _ = ui.select(&mut app.interval, &INTERVALS).small().w(92);
+                let pause_label = if app.paused { "继续" } else { "暂停" };
+                let pause_icon = if app.paused { IconName::Play } else { IconName::Pause };
+                if ui
+                    .button(pause_label)
+                    .icon(pause_icon)
+                    .small()
+                    .clicked()
+                {
+                    app.paused = !app.paused;
+                }
+                if ui
+                    .button("立即刷新")
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    app.force_refresh = true;
+                }
+            });
+        });
+}
+
+// ---------------------------------------------------------------- 概览
+
+fn overview(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let cpu = app.cpu_usage() as f64 / 100.0;
+    let mem = frac(app.mem_used(), app.mem_total());
+    let (disk_total, disk_free) = app.disk_totals();
+    let disk = frac(disk_total.saturating_sub(disk_free), disk_total);
+    let (rx, tx) = app.net_totals();
+    let (logical, freq) = (app.logical_cores(), app.frequency_mhz());
+
+    ui.grid_cols(4).w_fill().gap(14).children(|ui| {
+        stat_tile(
+            ui,
+            t,
+            IconName::Cpu,
+            t.accent,
+            "处理器",
+            fmt_percent(cpu),
+            format!("{logical} 线程 · {}", fmt_freq(freq)),
+            Some(cpu),
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::Layers,
+            t.success,
+            "内存",
+            fmt_percent(mem),
+            format!("已用 {} / {}", fmt_bytes(app.mem_used()), fmt_bytes(app.mem_total())),
+            Some(mem),
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::HardDrive,
+            t.warning,
+            "存储",
+            if disk_total == 0 {
+                "—".to_string()
+            } else {
+                fmt_percent(disk)
+            },
+            if disk_total == 0 {
+                "未检测到磁盘".to_string()
+            } else {
+                format!("可用 {} / {}", fmt_bytes(disk_free), fmt_bytes(disk_total))
+            },
+            Some(disk),
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::Wifi,
+            t.accent_hover,
+            "网络",
+            fmt_rate(app.rx_rate + app.tx_rate),
+            format!("累计 ↓{}  ↑{}", fmt_bytes(rx), fmt_bytes(tx)),
+            None,
+        );
+    });
+
+    ui.row().w_fill().gap(14).items_stretch().children(|ui| {
+        ui.card().w(Sizing::FILL).children(|ui| {
+            card_title(ui, t, IconName::Zap, t.accent, "处理器负载", "近 2 分钟");
+            area_chart(
+                ui,
+                &app.cpu_history,
+                100.0,
+                t.accent,
+                208.0,
+                format!("当前 {}", fmt_percent(cpu)),
+            );
+            ui.row().w_fill().justify_between().children(|ui| {
+                ui.text("总体使用率 · 每秒采样")
+                    .text_sm()
+                    .text_color(t.muted_foreground);
+                ui.text(format!("{logical} 个逻辑核心"))
+                    .text_sm()
+                    .text_color(t.muted_foreground);
+            });
+        });
+
+        ui.card().w(332).children(|ui| {
+            card_title(ui, t, IconName::Layers, t.success, "内存使用", "实时");
+            ui.row().w_fill().justify_center().children(|ui| {
+                ring_gauge(ui, mem, load_color(t, mem), 168.0, fmt_percent(mem), "已使用".to_string());
+            });
+            kv(ui, t, "总容量", fmt_bytes(app.mem_total()));
+            kv(ui, t, "已使用", fmt_bytes(app.mem_used()));
+            kv(ui, t, "可用", fmt_bytes(app.mem_available()));
+        });
+    });
+
+    ui.row().w_fill().gap(14).items_stretch().children(|ui| {
+        ui.card().w(Sizing::FILL).children(|ui| {
+            card_title(ui, t, IconName::Server, t.accent, "系统概要", "");
+            kv(ui, t, "操作系统", app.info.os_name.clone());
+            kv(ui, t, "主机名", app.info.host.clone());
+            kv(ui, t, "架构", app.info.arch.clone());
+            kv(ui, t, "运行时长", fmt_uptime(app.uptime));
+        });
+        ui.card().w(Sizing::FILL).children(|ui| {
+            card_title(ui, t, IconName::ArrowDown, t.success, "网络吞吐", "实时");
+            ui.row().w_fill().gap(20).children(|ui| {
+                metric(ui, t, "下载", fmt_rate(app.rx_rate));
+                metric(ui, t, "上传", fmt_rate(app.tx_rate));
+                metric(ui, t, "累计接收", fmt_bytes(rx));
+            });
+            area_chart(
+                ui,
+                &app.rx_history,
+                chart_max(&app.rx_history, &app.tx_history),
+                t.success,
+                96.0,
+                "下载速率".to_string(),
+            );
+        });
+    });
+}
+
+// ---------------------------------------------------------------- 全部硬件
+
+fn hardware_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let logical = app.logical_cores();
+    let physical = app.info.physical_cores;
+    let freq = app.frequency_mhz();
+    let brand = app.info.cpu_brand.clone();
+    let vendor = app.info.cpu_vendor.clone();
+    let arch = app.info.arch.clone();
+    let mem_total = app.mem_total();
+    let mem_used = app.mem_used();
+    let mem_avail = app.mem_available();
+    let mem_fraction = frac(mem_used, mem_total);
+    let swap_total = app.swap_total();
+    let swap_used = app.swap_used();
+
+    let disks = disk_rows(app);
+    let nets = net_rows(app);
+    let gpus: Vec<(String, String, String, Option<f32>, String)> = app
+        .gpus
+        .as_ref()
+        .map(|gpus| {
+            gpus.iter()
+                .map(|gpu| {
+                    let vendor = gpu.vendor().unwrap_or("未知厂商").to_string();
+                    let model = gpu.model().unwrap_or("未知型号").to_string();
+                    let memory = match (gpu.used_memory(), gpu.total_memory()) {
+                        (Some(used), Some(total)) => {
+                            format!("{} / {}", fmt_bytes(used), fmt_bytes(total))
+                        }
+                        (_, Some(total)) => fmt_bytes(total),
+                        _ => "—".to_string(),
+                    };
+                    (vendor, model, memory, gpu.usage(), gpu.pci().to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut dmi_rows: Vec<(&'static str, String)> = Vec::new();
+    if let Some(dmi) = &app.dmi {
+        for (key, value) in [
+            ("系统厂商", &dmi.system_vendor),
+            ("产品型号", &dmi.product_name),
+            ("产品系列", &dmi.product_family),
+            ("主板厂商", &dmi.board_vendor),
+            ("主板型号", &dmi.board_name),
+            ("主板版本", &dmi.board_version),
+            ("BIOS 厂商", &dmi.bios_vendor),
+            ("BIOS 版本", &dmi.bios_version),
+            ("BIOS 日期", &dmi.bios_date),
+        ] {
+            if let Some(value) = value {
+                dmi_rows.push((key, value.clone()));
+            }
+        }
+    }
+
+    let host = app.info.host.clone();
+    let os_name = app.info.os_name.clone();
+    let os_version = app.info.os_version.clone();
+    let long_os = app.info.long_os.clone();
+    let kernel = app.info.kernel.clone();
+    let uptime = app.uptime;
+    let boot_time = app.info.boot_time;
+
+    ui.card().children(|ui| {
+        ui.row().w_fill().justify_between().children(|ui| {
+            metric(ui, t, "处理器", format!("{logical} 线程"));
+            metric(ui, t, "图形处理器", format!("{} 个", gpus.len()));
+            metric(ui, t, "存储设备", format!("{} 块", disks.len()));
+            metric(ui, t, "网络适配器", format!("{} 个", nets.len()));
+            metric(ui, t, "物理内存", fmt_bytes(mem_total));
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Cpu, t.accent, "处理器", "1 颗");
+        let physical_text = if physical == 0 {
+            "—".to_string()
+        } else {
+            physical.to_string()
+        };
+        device_entry(
+            ui,
+            t,
+            IconName::Cpu,
+            t.accent,
+            &brand,
+            &format!("{} · {}", vendor, arch),
+            &fmt_freq(freq),
+            &format!("{logical} 线程 · {physical_text} 物理核"),
+            None,
+        );
+    });
+
+    ui.card().children(|ui| {
+        let note = format!("已用 {}", fmt_percent(mem_fraction));
+        card_title(ui, t, IconName::Layers, t.success, "内存", &note);
+        device_entry(
+            ui,
+            t,
+            IconName::Layers,
+            t.success,
+            "物理内存",
+            &format!(
+                "总容量 {} · 可用 {}",
+                fmt_bytes(mem_total),
+                fmt_bytes(mem_avail)
+            ),
+            &fmt_percent(mem_fraction),
+            &format!("已用 {}", fmt_bytes(mem_used)),
+            Some(mem_fraction),
+        );
+        if swap_total > 0 {
+            let swap_fraction = frac(swap_used, swap_total);
+            device_entry(
+                ui,
+                t,
+                IconName::Database,
+                t.warning,
+                "交换分区",
+                &format!("总容量 {}", fmt_bytes(swap_total)),
+                &fmt_percent(swap_fraction),
+                &format!("已用 {}", fmt_bytes(swap_used)),
+                Some(swap_fraction),
+            );
+        }
+    });
+
+    ui.card().children(|ui| {
+        let note = format!("{} 个", gpus.len());
+        card_title(ui, t, IconName::Monitor, t.warning, "图形处理器", &note);
+        if gpus.is_empty() {
+            ui.text("未检测到 GPU，或在当前平台不可读取")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for (vendor, model, memory, usage, pci) in &gpus {
+            let usage_text = usage
+                .map(|value| format!("使用率 {}", fmt_percent(value as f64 / 100.0)))
+                .unwrap_or_else(|| "—".to_string());
+            device_entry(
+                ui,
+                t,
+                IconName::Monitor,
+                t.warning,
+                model,
+                &format!("{} · PCI {}", vendor, pci),
+                &format!("显存 {memory}"),
+                &usage_text,
+                None,
+            );
+        }
+    });
+
+    ui.card().children(|ui| {
+        let note = format!("{} 块", disks.len());
+        card_title(ui, t, IconName::HardDrive, t.warning, "存储设备", &note);
+        if disks.is_empty() {
+            ui.text("未检测到磁盘")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for row in &disks {
+            let mut subtitle = format!("{} · {} · {}", row.name, row.file_system, row.kind);
+            if row.removable {
+                subtitle.push_str(" · 可移动");
+            }
+            let used = frac(row.total.saturating_sub(row.available), row.total);
+            device_entry(
+                ui,
+                t,
+                IconName::HardDrive,
+                t.warning,
+                &row.mount,
+                &subtitle,
+                &fmt_bytes(row.total),
+                &format!("可用 {}", fmt_bytes(row.available)),
+                Some(used),
+            );
+        }
+    });
+
+    ui.card().children(|ui| {
+        let note = format!("{} 个", nets.len());
+        card_title(ui, t, IconName::Wifi, t.accent_hover, "网络适配器", &note);
+        if nets.is_empty() {
+            ui.text("未检测到网络接口")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for row in &nets {
+            let color = if row.up { t.success } else { t.muted_foreground };
+            device_entry(
+                ui,
+                t,
+                IconName::Wifi,
+                color,
+                &row.name,
+                &format!("{} · {}", row.ip, row.mac),
+                &row.state,
+                &format!(
+                    "↓ {}  ↑ {}",
+                    fmt_rate(row.rx_rate),
+                    fmt_rate(row.tx_rate)
+                ),
+                None,
+            );
+        }
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Server, t.accent, "主板与固件", "");
+        if dmi_rows.is_empty() {
+            ui.text("当前平台未提供 DMI/SMBIOS 信息")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        ui.grid_cols(2).w_fill().gap(10).children(|ui| {
+            for (key, value) in &dmi_rows {
+                kv(ui, t, key, value);
+            }
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Info, t.success, "主机与系统", "");
+        ui.grid_cols(2).w_fill().gap(10).children(|ui| {
+            kv(ui, t, "主机名", host);
+            kv(ui, t, "操作系统", os_name);
+            kv(ui, t, "版本", os_version);
+            kv(ui, t, "完整名称", long_os);
+            kv(ui, t, "内核", kernel);
+            kv(ui, t, "运行时长", fmt_uptime(uptime));
+            kv(
+                ui,
+                t,
+                "启动时间",
+                if boot_time == 0 {
+                    "—".to_string()
+                } else {
+                    fmt_unix_utc(boot_time)
+                },
+            );
+        });
+    });
+}
+
+// ---------------------------------------------------------------- 处理器
+
+fn cpu_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let usage = app.cpu_usage();
+    let logical = app.logical_cores();
+    let physical = app.info.physical_cores;
+    let freq = app.frequency_mhz();
+    let brand = app.info.cpu_brand.clone();
+    let vendor = app.info.cpu_vendor.clone();
+    ui.card().children(|ui| {
+        ui.row().w_fill().gap(14).items_center().children(|ui| {
+            icon_badge(ui, t, IconName::Cpu, t.accent, 46.0);
+            ui.column().w(Sizing::FILL).gap(2).children(|ui| {
+                ui.text(brand).text_size(16.0).font_semibold().truncate();
+                ui.text(format!("{} · {}", vendor, app.info.arch))
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .truncate();
+            });
+            metric(ui, t, "当前使用率", fmt_percent(usage as f64 / 100.0));
+            metric(ui, t, "逻辑核心", fmt_uint(logical as u64));
+            metric(
+                ui,
+                t,
+                "物理核心",
+                if physical == 0 {
+                    "—".to_string()
+                } else {
+                    fmt_uint(physical as u64)
+                },
+            );
+            metric(ui, t, "基准频率", fmt_freq(freq));
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Zap, t.accent, "使用率曲线", "近 2 分钟");
+        area_chart(
+            ui,
+            &app.cpu_history,
+            100.0,
+            t.accent,
+            190.0,
+            format!("当前 {}", fmt_percent(usage as f64 / 100.0)),
+        );
+    });
+
+    let cores: Vec<(usize, f32)> = app
+        .sys
+        .cpus()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i, c.usage()))
+        .collect();
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Layers, t.success, "各核心负载", "");
+        ui.grid_cols(4).w_fill().gap(10).children(|ui| {
+            for (index, load) in cores {
+                let fraction = (load as f64 / 100.0).clamp(0.0, 1.0);
+                let color = load_color(t, fraction);
+                ui.column()
+                    .w_fill()
+                    .gap(6)
+                    .p(10)
+                    .bg(t.muted)
+                    .rounded(t.radius_sm)
+                    .children(|ui| {
+                        ui.row().w_fill().justify_between().children(|ui| {
+                            ui.text(format!("核心 {}", index + 1))
+                                .text_sm()
+                                .font_medium();
+                            ui.text(format!("{load:.0}%"))
+                                .text_sm()
+                                .text_color(color);
+                        });
+                        usage_bar(ui, fraction, color, 5.0);
+                    });
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------- 内存
+
+fn memory_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let total = app.mem_total();
+    let used = app.mem_used();
+    let available = app.mem_available();
+    let swap_total = app.swap_total();
+    let swap_used = app.swap_used();
+    let fraction = frac(used, total);
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Layers, t.success, "物理内存", "实时");
+        ui.row().w_fill().gap(28).items_center().children(|ui| {
+            ring_gauge(
+                ui,
+                fraction,
+                load_color(t, fraction),
+                176.0,
+                fmt_percent(fraction),
+                "已使用".to_string(),
+            );
+            ui.column().w(Sizing::FILL).gap(10).children(|ui| {
+                kv(ui, t, "总容量", fmt_bytes(total));
+                kv(ui, t, "已使用", fmt_bytes(used));
+                kv(ui, t, "可用", fmt_bytes(available));
+                usage_bar(ui, fraction, load_color(t, fraction), 8.0);
+            });
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Zap, t.accent, "内存使用率", "近 2 分钟");
+        area_chart(
+            ui,
+            &app.mem_history,
+            100.0,
+            t.success,
+            180.0,
+            format!("当前 {}", fmt_percent(fraction)),
+        );
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Database, t.warning, "交换分区", "");
+        if swap_total == 0 {
+            ui.text("当前系统未启用交换分区")
+                .text_sm()
+                .text_color(t.muted_foreground);
+        } else {
+            let swap_fraction = frac(swap_used, swap_total);
+            ui.row().w_fill().justify_between().children(|ui| {
+                ui.text(format!(
+                    "已用 {} / {}",
+                    fmt_bytes(swap_used),
+                    fmt_bytes(swap_total)
+                ))
+                .text_sm();
+                ui.text(fmt_percent(swap_fraction))
+                    .text_sm()
+                    .text_color(load_color(t, swap_fraction));
+            });
+            usage_bar(ui, swap_fraction, load_color(t, swap_fraction), 8.0);
+        }
+    });
+}
+
+// ---------------------------------------------------------------- 存储
+
+struct DiskRow {
+    mount: String,
+    name: String,
+    file_system: String,
+    kind: String,
+    total: u64,
+    available: u64,
+    removable: bool,
+}
+
+/// 把磁盘数据整理成可渲染的拥有型行。
+fn disk_rows(app: &HwApp) -> Vec<DiskRow> {
+    app.disks()
+        .iter()
+        .map(|d| DiskRow {
+            mount: d.mount_point().display().to_string(),
+            name: d.name().to_string_lossy().to_string(),
+            file_system: d.file_system().to_string_lossy().to_string(),
+            kind: disk_kind(&d.kind()).to_string(),
+            total: d.total_space(),
+            available: d.available_space(),
+            removable: d.is_removable(),
+        })
+        .collect()
+}
+
+fn storage_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let rows = disk_rows(app);
+    let (total, free) = app.disk_totals();
+
+    ui.grid_cols(3).w_fill().gap(14).children(|ui| {
+        stat_tile(
+            ui,
+            t,
+            IconName::HardDrive,
+            t.warning,
+            "磁盘数量",
+            fmt_uint(rows.len() as u64),
+            "已去除重复挂载点".to_string(),
+            None,
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::Database,
+            t.accent,
+            "总容量",
+            fmt_bytes(total),
+            "所有本地磁盘".to_string(),
+            None,
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::Circle,
+            t.success,
+            "可用空间",
+            fmt_bytes(free),
+            format!("已用 {}", fmt_percent(frac(total.saturating_sub(free), total))),
+            Some(1.0 - frac(free, total)),
+        );
+    });
+
+    if rows.is_empty() {
+        ui.card().children(|ui| {
+            let _ = ui
+                .empty("未检测到磁盘")
+                .icon(IconName::HardDrive)
+                .description("系统没有报告任何可用的磁盘设备。");
+        });
+        return;
+    }
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::HardDrive, t.warning, "磁盘设备", "");
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            let used_fraction = frac(row.total.saturating_sub(row.available), row.total);
+            let color = load_color(t, used_fraction);
+            ui.column().gap(8).children(|ui| {
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    icon_badge(ui, t, IconName::HardDrive, color, 30.0);
+                    ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                        ui.text(format!("{}  ·  {}", row.mount, row.file_system))
+                            .font_medium()
+                            .text_size(13.0)
+                            .truncate();
+                        let mut detail = format!("{}  ·  {}", row.name, row.kind);
+                        if row.removable {
+                            detail.push_str("  ·  可移动");
+                        }
+                        ui.text(detail)
+                            .text_sm()
+                            .text_color(t.muted_foreground)
+                            .truncate();
+                    });
+                    ui.column().items_end().gap(1).children(|ui| {
+                        ui.text(fmt_bytes(row.total)).font_semibold().text_size(13.0);
+                        ui.text(format!("可用 {}", fmt_bytes(row.available)))
+                            .text_sm()
+                            .text_color(t.muted_foreground);
+                    });
+                });
+                usage_bar(ui, used_fraction, color, 6.0);
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------- 网络
+
+struct NetRow {
+    name: String,
+    mac: String,
+    ip: String,
+    state: String,
+    up: bool,
+    rx_total: u64,
+    tx_total: u64,
+    rx_rate: f64,
+    tx_rate: f64,
+}
+
+/// 把网卡数据整理成可渲染的拥有型行。
+fn net_rows(app: &HwApp) -> Vec<NetRow> {
+    let dt = app.last_dt.max(0.001);
+    app.networks()
+        .iter()
+        .map(|(name, data)| {
+            let state = data.operational_state();
+            let up = matches!(state, sysinfo::InterfaceOperationalState::Up);
+            NetRow {
+                name: name.to_string_lossy().to_string(),
+                mac: data.mac_address().to_string(),
+                ip: data
+                    .ip_networks()
+                    .first()
+                    .map(|ip| format!("{}/{}", ip.addr, ip.prefix))
+                    .unwrap_or_else(|| "—".to_string()),
+                state: if up { "已连接" } else { "未连接" }.to_string(),
+                up,
+                rx_total: data.total_received(),
+                tx_total: data.total_transmitted(),
+                rx_rate: data.received() as f64 / dt,
+                tx_rate: data.transmitted() as f64 / dt,
+            }
+        })
+        .collect()
+}
+
+fn network_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let rows = net_rows(app);
+    let active = rows.iter().filter(|r| r.up).count();
+    let (rx, tx) = app.net_totals();
+
+    ui.grid_cols(3).w_fill().gap(14).children(|ui| {
+        stat_tile(
+            ui,
+            t,
+            IconName::ArrowDown,
+            t.success,
+            "下载速率",
+            fmt_rate(app.rx_rate),
+            format!("累计接收 {}", fmt_bytes(rx)),
+            None,
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::ArrowUp,
+            t.accent,
+            "上传速率",
+            fmt_rate(app.tx_rate),
+            format!("累计发送 {}", fmt_bytes(tx)),
+            None,
+        );
+        stat_tile(
+            ui,
+            t,
+            IconName::Wifi,
+            t.accent_hover,
+            "网络接口",
+            fmt_uint(rows.len() as u64),
+            format!("{active} 个已连接"),
+            None,
+        );
+    });
+
+    let max = chart_max(&app.rx_history, &app.tx_history);
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Zap, t.accent, "实时吞吐", "近 2 分钟");
+        ui.row().w_fill().gap(20).children(|ui| {
+            ui.column().w(Sizing::FILL).gap(4).children(|ui| {
+                ui.text(format!("下载  {}", fmt_rate(app.rx_rate)))
+                    .text_sm()
+                    .text_color(t.success);
+                area_chart(ui, &app.rx_history, max, t.success, 120.0, String::new());
+            });
+            ui.column().w(Sizing::FILL).gap(4).children(|ui| {
+                ui.text(format!("上传  {}", fmt_rate(app.tx_rate)))
+                    .text_sm()
+                    .text_color(t.accent);
+                area_chart(ui, &app.tx_history, max, t.accent, 120.0, String::new());
+            });
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Wifi, t.accent_hover, "网络接口", "");
+        if rows.is_empty() {
+            ui.text("未检测到网络接口")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            let color = if row.up { t.success } else { t.muted_foreground };
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                icon_badge(ui, t, IconName::Wifi, color, 28.0);
+                ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.text(row.name.clone()).font_medium().text_size(13.0);
+                        ui.text(row.state.clone()).text_sm().text_color(color);
+                    });
+                    ui.text(format!("{}  ·  {}", row.ip, row.mac))
+                        .text_sm()
+                        .text_color(t.muted_foreground)
+                        .truncate();
+                });
+                ui.column().items_end().gap(1).children(|ui| {
+                    ui.text(format!("↓ {}  ↑ {}", fmt_rate(row.rx_rate), fmt_rate(row.tx_rate)))
+                        .text_sm();
+                    ui.text(format!(
+                        "累计 {} / {}",
+                        fmt_bytes(row.rx_total),
+                        fmt_bytes(row.tx_total)
+                    ))
+                    .text_sm()
+                    .text_color(t.muted_foreground);
+                });
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------- 系统
+
+fn system_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    let load = app
+        .load
+        .map(|(one, five, fifteen)| format!("{one:.2} / {five:.2} / {fifteen:.2}"))
+        .unwrap_or_else(|| "—".to_string());
+    let gpus: Vec<(String, String, String, Option<f32>)> = app
+        .gpus
+        .as_ref()
+        .map(|gpus| {
+            gpus.iter()
+                .map(|gpu| {
+                    let vendor = gpu.vendor().unwrap_or("未知厂商").to_string();
+                    let model = gpu.model().unwrap_or("未知型号").to_string();
+                    let memory = match (gpu.used_memory(), gpu.total_memory()) {
+                        (Some(used), Some(total)) => {
+                            format!("{} / {}", fmt_bytes(used), fmt_bytes(total))
+                        }
+                        (_, Some(total)) => fmt_bytes(total),
+                        _ => "—".to_string(),
+                    };
+                    (vendor, model, memory, gpu.usage())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    ui.grid_cols(2).w_fill().gap(14).children(|ui| {
+        ui.card().children(|ui| {
+            card_title(ui, t, IconName::Info, t.accent, "操作系统", "");
+            kv(ui, t, "系统", app.info.os_name.clone());
+            kv(ui, t, "版本", app.info.os_version.clone());
+            kv(ui, t, "完整名称", app.info.long_os.clone());
+            kv(ui, t, "内核", app.info.kernel.clone());
+            kv(ui, t, "架构", app.info.arch.clone());
+        });
+        ui.card().children(|ui| {
+            card_title(ui, t, IconName::Clock, t.success, "运行状态", "");
+            kv(ui, t, "主机名", app.info.host.clone());
+            kv(ui, t, "已运行", fmt_uptime(app.uptime));
+            kv(
+                ui,
+                t,
+                "启动时间",
+                if app.info.boot_time == 0 {
+                    "—".to_string()
+                } else {
+                    fmt_unix_utc(app.info.boot_time)
+                },
+            );
+            kv(ui, t, "平均负载", load);
+            kv(ui, t, "线程数", fmt_uint(app.logical_cores() as u64));
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Monitor, t.warning, "图形处理器", "");
+        if gpus.is_empty() {
+            ui.text("未检测到 GPU，或在当前平台不可读取")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for (index, (vendor, model, memory, usage)) in gpus.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                icon_badge(ui, t, IconName::Monitor, t.warning, 30.0);
+                ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                    ui.text(model.clone()).font_medium().text_size(13.0).truncate();
+                    ui.text(vendor.clone())
+                        .text_sm()
+                        .text_color(t.muted_foreground)
+                        .truncate();
+                });
+                ui.column().items_end().gap(1).children(|ui| {
+                    ui.text(format!("显存 {memory}")).text_sm();
+                    if let Some(usage) = usage {
+                        ui.text(fmt_percent(*usage as f64 / 100.0))
+                            .text_sm()
+                            .text_color(t.muted_foreground);
+                    }
+                });
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------- 工具
+
+/// 一条硬件设备记录：图标、名称/型号、次要信息与右侧规格。
+fn device_entry(
+    ui: &mut Ui<'_>,
+    t: &Theme,
+    icon: IconName,
+    color: Color,
+    title: &str,
+    subtitle: &str,
+    right_top: &str,
+    right_bottom: &str,
+    bar: Option<f64>,
+) {
+    ui.column()
+        .w_fill()
+        .gap(7)
+        .p(10)
+        .bg(t.muted)
+        .rounded(t.radius_sm)
+        .children(|ui| {
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                icon_badge(ui, t, icon, color, 30.0);
+                ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                    ui.text(title)
+                        .font_medium()
+                        .text_size(13.0)
+                        .w_fill()
+                        .truncate();
+                    ui.text(subtitle)
+                        .text_sm()
+                        .text_color(t.muted_foreground)
+                        .w_fill()
+                        .truncate();
+                });
+                ui.column().w(180).items_end().gap(1).children(|ui| {
+                    ui.text(right_top).text_sm().font_medium();
+                    ui.text(right_bottom)
+                        .text_sm()
+                        .text_color(t.muted_foreground);
+                });
+            });
+            if let Some(fraction) = bar {
+                usage_bar(ui, fraction, load_color(t, fraction), 6.0);
+            }
+        });
+}
+
+/// 使用量与总量的比值，总量为 0 时返回 0。
+fn frac(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (used as f64 / total as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// 频率（MHz）格式化为 GHz。
+fn fmt_freq(mhz: u64) -> String {
+    if mhz == 0 {
+        "—".to_string()
+    } else {
+        format!("{:.2} GHz", mhz as f64 / 1000.0)
+    }
+}
+
+/// 取两条历史曲线中的最大值，留出余量作为图表上界。
+fn chart_max(a: &std::collections::VecDeque<f32>, b: &std::collections::VecDeque<f32>) -> f32 {
+    let peak = a
+        .iter()
+        .chain(b.iter())
+        .copied()
+        .fold(0.0f32, f32::max);
+    (peak * 1.2).max(1024.0)
+}
