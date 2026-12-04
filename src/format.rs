@@ -57,7 +57,7 @@ pub fn fmt_unix_utc(seconds: u64) -> String {
 }
 
 /// Howard Hinnant 的 `civil_from_days` 算法。
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let z = days_since_epoch + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;

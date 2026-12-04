@@ -8,6 +8,8 @@ mod format;
 mod pages;
 mod summary;
 mod ui_kit;
+#[cfg(windows)]
+mod wmi;
 
 use cpui::{Appearance, Bitmap, Color, Options, Theme};
 

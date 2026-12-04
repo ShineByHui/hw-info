@@ -70,7 +70,7 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             .text_sm()
                             .font_medium();
                     });
-                    ui.text(format!("每 {} 秒更新 · v0.1.1", app.interval))
+                    ui.text(format!("每 {} 秒更新 · v0.1.2", app.interval))
                         .text_sm()
                         .text_color(t.muted_foreground);
                 });
@@ -277,7 +277,11 @@ fn gpu_brief(app: &HwApp) -> Option<GpuBrief> {
     if let Some(gpu) = app.summary.as_ref().and_then(|summary| summary.primary_gpu()) {
         return Some(GpuBrief {
             name: summary::clean(&gpu.name),
-            memory: gpu.vram.map(fmt_bytes),
+            // WMI 的 AdapterRAM 是 32 位字段，显存用 sysinfo 的读数补齐。
+            memory: gpu
+                .vram
+                .or_else(|| sysinfo_vram(app, &gpu.name))
+                .map(fmt_bytes),
             driver: gpu.driver.clone(),
             discrete: summary::is_discrete(&gpu.name),
         });
@@ -291,6 +295,23 @@ fn gpu_brief(app: &HwApp) -> Option<GpuBrief> {
         name: summary::clean(&name),
         driver: None,
     })
+}
+
+/// 按名称在 sysinfo 的显卡列表中找显存，找不到时取显存最大的那块。
+fn sysinfo_vram(app: &HwApp, name: &str) -> Option<u64> {
+    let gpus = app.gpus.as_ref()?;
+    let target = name.to_uppercase();
+    gpus.iter()
+        .find(|gpu| {
+            gpu.model()
+                .map(|model| {
+                    let model = model.to_uppercase();
+                    target.contains(&model) || model.contains(&target)
+                })
+                .unwrap_or(false)
+        })
+        .or_else(|| gpus.iter().max_by_key(|gpu| gpu.total_memory().unwrap_or(0)))
+        .and_then(|gpu| gpu.total_memory())
 }
 
 /// 系统盘的介质类型，取 sysinfo 对首个分区的判断。

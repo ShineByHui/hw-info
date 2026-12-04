@@ -163,7 +163,7 @@ impl HwApp {
         let gpus = Gpus::new_with_refreshed_list().ok();
         let info = StaticInfo::collect(&sys);
         let dmi = crate::dmi::read();
-        // 整机明细要启动一次 PowerShell，放到后台线程，先渲染界面。
+        // 整机明细要走一轮 WMI 查询，放到后台线程，先渲染界面。
         let summary_rx = crate::summary::spawn();
         let summary_loading = summary_rx.is_some();
 

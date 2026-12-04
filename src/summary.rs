@@ -2,18 +2,16 @@
 //!
 //! 处理器、内存容量、磁盘占用这些数据来自 `sysinfo`，但整机型号、内存条的
 //! 厂商与频率、硬盘型号、独显显存、显示器面板与声卡等信息它并不提供。
-//! 在 Windows 上这些数据藏在 WMI/CIM 里，本模块通过一次 PowerShell 调用批量
-//! 取出，解析成 [`Summary`] 供页面使用。
-//!
-//! 之所以走 PowerShell 而不是引入 WMI 绑定库：一次调用即可覆盖十余个 WMI 类，
-//! 不增加编译期依赖，也不会给二进制体积添负担。脚本以 UTF-16 编码传入，
-//! 结果写入临时文件后再读取，避免控制台代码页带来的中文乱码。
+//! 在 Windows 上这些数据在 WMI 里，本模块通过 `crate::wmi` 直接调用 COM 接口
+//! 读取（不使用 PowerShell 子进程），解析成 [`Summary`] 供页面使用。
 //!
 //! 其他平台没有这套数据源，[`spawn`] 返回 `None`，页面会退回 `sysinfo`
 //! 与 DMI 的信息。
 
-use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver};
+
+#[cfg(windows)]
+use crate::wmi::Connection;
 
 /// 一条内存条。
 #[derive(Default, Clone)]
@@ -88,8 +86,8 @@ pub struct GpuDevice {
     pub resolution: Option<String>,
     /// 当前刷新率（Hz）。
     pub refresh_hz: Option<u32>,
-    /// 显存（字节）。`Win32_VideoController` 的 `AdapterRAM` 是 32 位字段，
-    /// 显存大于 4 GB 会溢出，因此改从注册表读取 64 位值。
+    /// 显存（字节）。WMI 的 `AdapterRAM` 是 32 位字段，显存大于 4 GB 会溢出，
+    /// 因此这里留空，由页面用 `sysinfo` 的读数补齐。
     pub vram: Option<u64>,
 }
 
@@ -220,7 +218,7 @@ pub struct Summary {
     pub system_vendor: Option<String>,
     pub system_model: Option<String>,
     pub system_type: Option<String>,
-    /// SMBIOS 机箱类型码。
+    /// `Win32_ComputerSystem.PCSystemType`：1 台式机、2 笔记本、3 工作站等。
     pub chassis: Option<u32>,
     pub board_vendor: Option<String>,
     pub board_name: Option<String>,
@@ -256,7 +254,8 @@ impl Summary {
         match (vendor, model) {
             (Some(vendor), Some(model)) => {
                 // 厂商名有时已经包含在型号里，避免重复拼接。
-                if model.to_uppercase().contains(&self.system_vendor.clone().unwrap_or_default().to_uppercase()) {
+                let raw = self.system_vendor.as_deref().unwrap_or_default();
+                if model.to_uppercase().contains(&raw.to_uppercase()) {
                     model
                 } else {
                     format!("{vendor} {model}")
@@ -271,12 +270,11 @@ impl Summary {
     /// 机箱类型的中文名称。
     pub fn chassis_label(&self) -> &'static str {
         match self.chassis {
-            Some(3 | 4 | 5 | 6 | 7 | 15 | 16) => "台式机",
-            Some(8 | 9 | 10 | 14) => "笔记本电脑",
-            Some(11) => "手持设备",
-            Some(13) => "一体机",
-            Some(17 | 23 | 28) => "服务器",
-            Some(30 | 31 | 32) => "平板电脑",
+            Some(1) => "台式机",
+            Some(2) => "笔记本电脑",
+            Some(3) => "工作站",
+            Some(4 | 5 | 6 | 7) => "服务器",
+            Some(8) => "平板电脑",
             _ => "计算机",
         }
     }
@@ -348,10 +346,10 @@ impl Summary {
         let real: Vec<&SoundDevice> = self
             .sounds
             .iter()
-            .filter(|s| !is_virtual_sound(&s.name))
+            .filter(|sound| !is_virtual_sound(&sound.name))
             .collect();
         real.iter()
-            .find(|s| s.name.to_uppercase().contains("REALTEK"))
+            .find(|sound| sound.name.to_uppercase().contains("REALTEK"))
             .or_else(|| real.first())
             .copied()
     }
@@ -361,10 +359,10 @@ impl Summary {
         let real: Vec<&NetAdapter> = self
             .nets
             .iter()
-            .filter(|n| !is_virtual_net(&n.name))
+            .filter(|net| !is_virtual_net(&net.name))
             .collect();
         real.iter()
-            .find(|n| n.enabled)
+            .find(|net| net.enabled)
             .or_else(|| real.first())
             .copied()
     }
@@ -409,7 +407,7 @@ impl Summary {
 
 /// 后台采集整机明细。Windows 上返回结果通道，其他平台返回 `None`。
 ///
-/// 采集要启动一次 PowerShell（通常需要 1～2 秒），因此放在后台线程，
+/// WMI 查询是同步的，全部跑完约 1～2 秒，因此放在后台线程，
 /// 界面先渲染，结果到了再刷新一帧。
 pub fn spawn() -> Option<Receiver<Summary>> {
     if !cfg!(windows) {
@@ -426,217 +424,159 @@ pub fn spawn() -> Option<Receiver<Summary>> {
 
 #[cfg(windows)]
 fn collect() -> Option<Summary> {
-    let file = std::env::temp_dir().join(format!("hw-info-{}.txt", std::process::id()));
-    let path = file.to_string_lossy().to_string();
-    let script = SCRIPT.replace("__OUT__", &path.replace('\'', "''"));
+    let cim = Connection::open("ROOT\\CIMV2")?;
+    let monitor_ns = Connection::open("ROOT\\WMI");
 
-    let mut command = std::process::Command::new(powershell());
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            &encode_utf16_base64(&script),
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    {
-        // CREATE_NO_WINDOW：GUI 进程调用控制台程序时不闪黑框。
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
+    let computer = first(&cim, "SELECT * FROM Win32_ComputerSystem");
+    let product = first(&cim, "SELECT * FROM Win32_ComputerSystemProduct");
+    let board = first(&cim, "SELECT * FROM Win32_BaseBoard");
+    let bios = first(&cim, "SELECT * FROM Win32_BIOS");
+    let os = first(&cim, "SELECT * FROM Win32_OperatingSystem");
 
-    let status = command.status().ok()?;
-    let text = std::fs::read_to_string(&file).ok();
-    let _ = std::fs::remove_file(&file);
-    if !status.success() {
-        return None;
-    }
-    parse(text?.trim_start_matches('\u{feff}'))
-}
+    let system_vendor = computer
+        .as_ref()
+        .and_then(|row| value(row.text("Manufacturer")));
+    let system_model = computer
+        .as_ref()
+        .and_then(|row| value(row.text("Model")))
+        .or_else(|| product.as_ref().and_then(|row| value(row.text("Name"))));
 
-#[cfg(not(windows))]
-fn collect() -> Option<Summary> {
-    None
-}
+    let (system_vendor, system_model) = (system_vendor, system_model);
 
-#[cfg(windows)]
-fn powershell() -> std::path::PathBuf {
-    // 优先用系统目录下的完整路径，PATH 被裁剪时也能启动。
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    let full = std::path::Path::new(&system_root)
-        .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    if full.exists() {
-        full
-    } else {
-        std::path::PathBuf::from("powershell.exe")
-    }
-}
-
-/// `-EncodedCommand` 要求 UTF-16LE 编码的 Base64 文本。
-fn encode_utf16_base64(script: &str) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(triple >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(triple >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[triple as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-/// 把 `key|value` 行解析成结构体。
-fn parse(text: &str) -> Option<Summary> {
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some((key, value)) = line.split_once('|') {
-            let value = value.trim();
-            if !value.is_empty() {
-                map.insert(key.trim().to_string(), value.to_string());
-            }
-        }
-    }
-    if map.is_empty() {
-        return None;
-    }
-
-    // 显存放在注册表里，按显卡名称与 WMI 的列表对齐。
-    let vram: BTreeMap<String, u64> = indexed(&map, "vram.")
-        .into_iter()
-        .filter_map(|i| {
-            let name = get(&map, &format!("vram.{i}.name"))?;
-            let bytes = number::<u64>(&map, &format!("vram.{i}.bytes"))?;
-            Some((name, bytes))
-        })
-        .collect();
-
-    let gpus: Vec<GpuDevice> = indexed(&map, "gpu.")
-        .into_iter()
-        .filter_map(|i| {
-            let name = get(&map, &format!("gpu.{i}.name"))?;
-            Some(GpuDevice {
-                vram: vram.get(&name).copied(),
-                name,
-                driver: get(&map, &format!("gpu.{i}.driver")),
-                resolution: get(&map, &format!("gpu.{i}.res")),
-                refresh_hz: number::<u32>(&map, &format!("gpu.{i}.hz")),
-            })
-        })
-        .collect();
-
-    let memory: Vec<MemoryModule> = indexed(&map, "mem.")
-        .into_iter()
-        .map(|i| {
-            let part = get(&map, &format!("mem.{i}.part"));
-            let reported = number::<u32>(&map, &format!("mem.{i}.speed"));
+    let memory: Vec<MemoryModule> = cim
+        .query("SELECT * FROM Win32_PhysicalMemory")
+        .iter()
+        .map(|row| {
+            let part = value(row.text("PartNumber"));
             MemoryModule {
-                rated_mhz: rated_speed(part.as_deref(), reported),
-                actual_mhz: number::<u32>(&map, &format!("mem.{i}.actual")),
-                vendor: get(&map, &format!("mem.{i}.vendor")),
+                rated_mhz: rated_speed(part.as_deref(), row.u32("Speed")),
+                actual_mhz: row.u32("ConfiguredClockSpeed"),
+                vendor: value(row.text("Manufacturer")),
+                generation: row
+                    .u32("SMBIOSMemoryType")
+                    .and_then(memory_generation)
+                    .map(str::to_string),
+                size: row.u64("Capacity"),
+                slot: value(row.text("DeviceLocator")),
                 part,
-                generation: get(&map, &format!("mem.{i}.gen")),
-                size: number::<u64>(&map, &format!("mem.{i}.size")),
-                slot: get(&map, &format!("mem.{i}.slot")),
             }
         })
         .collect();
 
-    let disks: Vec<DiskDevice> = indexed(&map, "dsk.")
-        .into_iter()
-        .map(|i| DiskDevice {
-            model: get(&map, &format!("dsk.{i}.model")),
-            bytes: number::<u64>(&map, &format!("dsk.{i}.bytes")),
-            interface: get(&map, &format!("dsk.{i}.iface")),
+    let disks: Vec<DiskDevice> = cim
+        .query("SELECT * FROM Win32_DiskDrive")
+        .iter()
+        .map(|row| DiskDevice {
+            model: value(row.text("Model")),
+            bytes: row.u64("Size"),
+            interface: value(row.text("InterfaceType")),
         })
         .collect();
+    // 系统盘优先，取不到关联关系时退回容量最大的那块。
+    let primary_disk = primary_disk_index(&cim)
+        .and_then(|index| first(&cim, &format!("SELECT * FROM Win32_DiskDrive WHERE Index = {index}")))
+        .map(|row| DiskDevice {
+            model: value(row.text("Model")),
+            bytes: row.u64("Size"),
+            interface: value(row.text("InterfaceType")),
+        })
+        .or_else(|| {
+            disks
+                .iter()
+                .max_by_key(|disk| disk.bytes.unwrap_or(0))
+                .cloned()
+        });
 
-    let primary_disk = get(&map, "disk.model").map(|model| DiskDevice {
-        bytes: number::<u64>(&map, "disk.bytes"),
-        interface: get(&map, "disk.iface"),
-        model: Some(model),
-    });
-
-    let monitors: Vec<Monitor> = indexed(&map, "mon.")
-        .into_iter()
-        .map(|i| Monitor {
-            vendor: get(&map, &format!("mon.{i}.vendor")),
-            id: get(&map, &format!("mon.{i}.id")),
-            inch: number::<f32>(&map, &format!("mon.{i}.inch")),
+    let mut gpus: Vec<GpuDevice> = cim
+        .query("SELECT * FROM Win32_VideoController")
+        .iter()
+        .filter_map(|row| {
+            let name = value(row.text("Name"))?;
+            Some(GpuDevice {
+                name,
+                driver: value(row.text("DriverVersion")),
+                resolution: match (
+                    row.u32("CurrentHorizontalResolution"),
+                    row.u32("CurrentVerticalResolution"),
+                ) {
+                    (Some(width), Some(height)) => Some(format!("{width}x{height}")),
+                    _ => None,
+                },
+                refresh_hz: row.u32("CurrentRefreshRate"),
+                // WMI 的 AdapterRAM 是 32 位，显存另从注册表读 64 位值。
+                vram: None,
+            })
         })
         .collect();
+    let vram = crate::wmi::gpu_memory();
+    for gpu in &mut gpus {
+        gpu.vram = vram
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&gpu.name))
+            .map(|(_, bytes)| *bytes);
+    }
 
-    let sounds: Vec<SoundDevice> = indexed(&map, "snd.")
-        .into_iter()
-        .filter_map(|i| {
+    let sounds: Vec<SoundDevice> = cim
+        .query("SELECT * FROM Win32_SoundDevice")
+        .iter()
+        .filter_map(|row| {
             Some(SoundDevice {
-                name: get(&map, &format!("snd.{i}.name"))?,
-                vendor: get(&map, &format!("snd.{i}.vendor")),
+                name: value(row.text("Name"))?,
+                vendor: value(row.text("Manufacturer")),
             })
         })
         .collect();
 
-    let nets: Vec<NetAdapter> = indexed(&map, "net.")
-        .into_iter()
-        .filter_map(|i| {
+    let nets: Vec<NetAdapter> = cim
+        .query("SELECT * FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE")
+        .iter()
+        .filter_map(|row| {
             Some(NetAdapter {
-                name: get(&map, &format!("net.{i}.name"))?,
-                mac: get(&map, &format!("net.{i}.mac")),
-                connection: get(&map, &format!("net.{i}.conn")),
-                speed_bps: number::<u64>(&map, &format!("net.{i}.speed")),
-                enabled: get(&map, &format!("net.{i}.enabled"))
-                    .map(|v| v.eq_ignore_ascii_case("true"))
-                    .unwrap_or(false),
+                name: value(row.text("Name"))?,
+                mac: value(row.text("MACAddress")),
+                connection: value(row.text("NetConnectionID")),
+                speed_bps: row.u64("Speed"),
+                enabled: row.boolean("NetEnabled").unwrap_or(false),
             })
         })
         .collect();
 
-    let battery = get(&map, "bat.present").map(|_| Battery {
-        charge: number::<u32>(&map, "bat.charge"),
-        full_mwh: number::<u32>(&map, "bat.full"),
-        design_mwh: number::<u32>(&map, "bat.design"),
-        cycles: number::<u32>(&map, "bat.cycles"),
-        on_ac: get(&map, "bat.ac")
-            .map(|value| value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false),
-    });
+    let monitors = monitor_ns.as_ref().map(monitors).unwrap_or_default();
+    let battery = battery(&cim, monitor_ns.as_ref());
+
+    // 系统根目录随环境变化，读取当前系统盘的版本号与补丁号。
+    const VERSION_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    let os_build = os.as_ref().and_then(|row| value(row.text("BuildNumber")));
+    let os_ubr = crate::wmi::reg_u32(VERSION_KEY, "UBR").map(|ubr| ubr.to_string());
+    let os_display_version = crate::wmi::reg_string(VERSION_KEY, "DisplayVersion");
+
+    if computer.is_none() && os.is_none() && gpus.is_empty() {
+        return None;
+    }
 
     Some(Summary {
-        system_vendor: get(&map, "sys.vendor"),
-        system_model: get(&map, "sys.model").or_else(|| get(&map, "sys.product")),
-        system_type: get(&map, "sys.type"),
-        chassis: number::<u32>(&map, "sys.chassis"),
-        board_vendor: get(&map, "board.vendor"),
-        board_name: get(&map, "board.name"),
-        bios_vendor: get(&map, "bios.vendor"),
-        bios_version: get(&map, "bios.version"),
-        bios_date: get(&map, "bios.date"),
-        os_caption: get(&map, "os.caption"),
-        os_build: get(&map, "os.build"),
-        os_ubr: get(&map, "os.ubr"),
-        os_display_version: get(&map, "os.display_version"),
-        os_arch: get(&map, "os.arch"),
+        system_vendor,
+        system_model,
+        system_type: computer.as_ref().and_then(|row| value(row.text("SystemType"))),
+        chassis: computer
+            .as_ref()
+            .and_then(|row| row.u32("PCSystemType"))
+            .filter(|value| *value > 0),
+        board_vendor: board.as_ref().and_then(|row| value(row.text("Manufacturer"))),
+        board_name: board.as_ref().and_then(|row| value(row.text("Product"))),
+        bios_vendor: bios.as_ref().and_then(|row| value(row.text("Manufacturer"))),
+        bios_version: bios
+            .as_ref()
+            .and_then(|row| value(row.text("SMBIOSBIOSVersion"))),
+        bios_date: bios
+            .as_ref()
+            .and_then(|row| row.date("ReleaseDate"))
+            .and_then(ole_date),
+        os_caption: os.as_ref().and_then(|row| value(row.text("Caption"))),
+        os_build,
+        os_ubr,
+        os_display_version,
+        os_arch: os.as_ref().and_then(|row| value(row.text("OSArchitecture"))),
         memory,
         primary_disk,
         disks,
@@ -648,23 +588,166 @@ fn parse(text: &str) -> Option<Summary> {
     })
 }
 
-fn get(map: &BTreeMap<String, String>, key: &str) -> Option<String> {
-    map.get(key).cloned()
+#[cfg(not(windows))]
+fn collect() -> Option<Summary> {
+    None
 }
 
-fn number<T: std::str::FromStr>(map: &BTreeMap<String, String>, key: &str) -> Option<T> {
-    map.get(key)?.trim().parse().ok()
+/// 取查询结果的第一条。
+#[cfg(windows)]
+fn first(connection: &Connection, wql: &str) -> Option<crate::wmi::Row> {
+    connection.query(wql).into_iter().next()
 }
 
-/// 取出某个前缀下的全部序号，例如 `mem.0.vendor` 得到 `0`。
-fn indexed(map: &BTreeMap<String, String>, prefix: &str) -> Vec<usize> {
-    let mut indices: Vec<usize> = map
-        .keys()
-        .filter_map(|key| key.strip_prefix(prefix)?.split('.').next()?.parse().ok())
+/// 系统盘所在的物理磁盘序号。
+#[cfg(windows)]
+fn primary_disk_index(connection: &Connection) -> Option<u32> {
+    let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    for row in connection.query("SELECT * FROM Win32_LogicalDiskToPartition") {
+        // 关联类的属性是 CIM 引用，形如
+        // \\PC\root\cimv2:Win32_LogicalDisk.DeviceID="C:"
+        let Some(logical) = row.text("Dependent") else {
+            continue;
+        };
+        if !logical.contains(&format!("DeviceID=\"{system_drive}\"")) {
+            continue;
+        }
+        let Some(partition) = row.text("Antecedent") else {
+            continue;
+        };
+        // 分区引用里带物理磁盘序号：DeviceID="Disk #0, Partition #1"
+        let index = partition
+            .split("Disk #")
+            .nth(1)
+            .and_then(|rest| rest.split([',', '"']).next())
+            .and_then(|index| index.parse().ok());
+        if index.is_some() {
+            return index;
+        }
+    }
+    None
+}
+
+/// 显示器列表：EDID 的型号在 `WmiMonitorID`，物理尺寸在另一个类里。
+#[cfg(windows)]
+fn monitors(namespace: &Connection) -> Vec<Monitor> {
+    let inches: Vec<Option<f32>> = namespace
+        .query("SELECT * FROM WmiMonitorBasicDisplayParams")
+        .iter()
+        .map(|row| {
+            monitor_inch(
+                row.u32("MaxHorizontalImageSize"),
+                row.u32("MaxVerticalImageSize"),
+            )
+        })
         .collect();
-    indices.sort_unstable();
-    indices.dedup();
-    indices
+
+    namespace
+        .query("SELECT * FROM WmiMonitorID")
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let id = row
+                .text("InstanceName")
+                .and_then(|instance| monitor_id(&instance));
+            Monitor {
+                vendor: id.as_deref().map(|id| id.chars().take(3).collect()),
+                id,
+                inch: inches.get(index).copied().flatten(),
+            }
+        })
+        .collect()
+}
+
+/// 从 `DISPLAY\BOE0A1F\5&2e6...` 里取出面板型号。
+fn monitor_id(instance: &str) -> Option<String> {
+    let id = instance.split('\\').nth(1)?.trim();
+    let id = id.split('_').next().unwrap_or(id).trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// EDID 用厘米记录可视区域宽高，换算成对角线英寸。
+fn monitor_inch(width_cm: Option<u32>, height_cm: Option<u32>) -> Option<f32> {
+    let (width, height) = (width_cm? as f32, height_cm? as f32);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let inch = (width * width + height * height).sqrt() / 2.54;
+    (inch > 5.0).then(|| (inch * 10.0).round() / 10.0)
+}
+
+/// 电池状态；满充与设计容量分散在 `root\wmi` 的几个类里。
+#[cfg(windows)]
+fn battery(cim: &Connection, namespace: Option<&Connection>) -> Option<Battery> {
+    let row = first(cim, "SELECT * FROM Win32_Battery")?;
+    let wmi_value = |class: &str, property: &str| {
+        namespace
+            .and_then(|namespace| first(namespace, &format!("SELECT * FROM {class}")))
+            .and_then(|row| row.u32(property))
+            .filter(|value| *value > 0)
+    };
+    Some(Battery {
+        charge: row.u32("EstimatedChargeRemaining"),
+        full_mwh: row
+            .u32("FullChargeCapacity")
+            .filter(|value| *value > 0)
+            .or_else(|| wmi_value("BatteryFullChargedCapacity", "FullChargedCapacity")),
+        design_mwh: row
+            .u32("DesignCapacity")
+            .filter(|value| *value > 0)
+            .or_else(|| wmi_value("BatteryStaticData", "DesignedCapacity")),
+        cycles: wmi_value("BatteryCycleCount", "CycleCount"),
+        on_ac: row.u32("BatteryStatus") == Some(2),
+    })
+}
+
+/// OLE 自动化日期（1899-12-30 起的天数）转成 `YYYY-MM-DD`。
+fn ole_date(days: f64) -> Option<String> {
+    if !days.is_finite() || days <= 0.0 {
+        return None;
+    }
+    let unix_days = (days - 25_569.0).floor() as i64;
+    let (year, month, day) = crate::format::civil_from_days(unix_days);
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// SMBIOS 内存类型码。
+fn memory_generation(code: u32) -> Option<&'static str> {
+    Some(match code {
+        20 => "DDR",
+        21 | 22 => "DDR2",
+        24 => "DDR3",
+        26 => "DDR4",
+        27 => "LPDDR",
+        28 => "LPDDR2",
+        29 => "LPDDR3",
+        30 => "LPDDR4",
+        34 => "DDR5",
+        35 => "LPDDR5",
+        _ => return None,
+    })
+}
+
+/// 过滤固件常见的占位符，例如 `Not Applicable`、`Default string`。
+fn value(text: Option<String>) -> Option<String> {
+    const PLACEHOLDERS: [&str; 9] = [
+        "None",
+        "Not Applicable",
+        "Not Specified",
+        "Unknown",
+        "To Be Filled By O.E.M.",
+        "Default string",
+        "System Product Name",
+        "System Version",
+        "OEM",
+    ];
+    let text = text?;
+    let text = text.trim();
+    if text.is_empty() || PLACEHOLDERS.iter().any(|item| item.eq_ignore_ascii_case(text)) {
+        None
+    } else {
+        Some(text.to_string())
+    }
 }
 
 /// WMI 的 `Speed` 只反映内存当前的时钟，主板降频时会低于标称值。
@@ -754,237 +837,130 @@ fn is_virtual_gpu(name: &str) -> bool {
 
 pub fn is_virtual_sound(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["VIRTUAL", "虚拟", "FXSOUND", "STEAM STREAMING", "BLUETOOTH", "蓝牙"]
-        .iter()
-        .any(|keyword| upper.contains(keyword))
+    [
+        "VIRTUAL",
+        "虚拟",
+        "FXSOUND",
+        "STEAM STREAMING",
+        "BLUETOOTH",
+        "蓝牙",
+    ]
+    .iter()
+    .any(|keyword| upper.contains(keyword))
 }
 
 fn is_virtual_net(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["TAP-WINDOWS", "VIRTUAL", "BLUETOOTH", "蓝牙", "LOOPBACK", "VPN"]
-        .iter()
-        .any(|keyword| upper.contains(keyword))
+    [
+        "TAP-WINDOWS",
+        "VIRTUAL",
+        "BLUETOOTH",
+        "蓝牙",
+        "LOOPBACK",
+        "VPN",
+    ]
+    .iter()
+    .any(|keyword| upper.contains(keyword))
 }
-
-/// 采集脚本。`__OUT__` 会被替换成临时文件路径，结果按 `key|value` 逐行写出。
-const SCRIPT: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$out = '__OUT__'
-
-$lines = New-Object System.Collections.Generic.List[string]
-$placeholders = @('', 'None', 'Not Applicable', 'Not Specified', 'Unknown', 'To Be Filled By O.E.M.', 'Default string', 'System Product Name', 'System Version', 'OEM', 'O.E.M.')
-function Add-Line([string]$k, $v) {
-    if ($null -eq $v) { return }
-    $s = ([string]$v).Trim()
-    if ($placeholders -contains $s) { return }
-    $lines.Add("$k|$s")
-}
-
-$cs   = Get-CimInstance Win32_ComputerSystem
-$csp  = Get-CimInstance Win32_ComputerSystemProduct
-$bb   = Get-CimInstance Win32_BaseBoard
-$bios = Get-CimInstance Win32_BIOS
-$os   = Get-CimInstance Win32_OperatingSystem
-$enc  = Get-CimInstance Win32_SystemEnclosure
-
-Add-Line 'sys.vendor'    $cs.Manufacturer
-Add-Line 'sys.model'     $cs.Model
-Add-Line 'sys.product'   $csp.Name
-Add-Line 'sys.type'      $cs.SystemType
-Add-Line 'sys.chassis'   ($enc.ChassisTypes | Select-Object -First 1)
-Add-Line 'board.vendor'  $bb.Manufacturer
-Add-Line 'board.name'    $bb.Product
-Add-Line 'bios.vendor'   $bios.Manufacturer
-Add-Line 'bios.version'  $bios.SMBIOSBIOSVersion
-if ($bios.ReleaseDate) { Add-Line 'bios.date' $bios.ReleaseDate.ToString('yyyy-MM-dd') }
-Add-Line 'os.caption'    $os.Caption
-Add-Line 'os.version'    $os.Version
-Add-Line 'os.build'      $os.BuildNumber
-Add-Line 'os.arch'       $os.OSArchitecture
-$ver = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-Add-Line 'os.display_version' $ver.DisplayVersion
-Add-Line 'os.ubr'        $ver.UBR
-
-$typeMap = @{ 20 = 'DDR'; 21 = 'DDR2'; 22 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 27 = 'LPDDR'; 28 = 'LPDDR2'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }
-$i = 0
-foreach ($m in Get-CimInstance Win32_PhysicalMemory) {
-    Add-Line "mem.$i.vendor" $m.Manufacturer
-    Add-Line "mem.$i.part"   $m.PartNumber
-    Add-Line "mem.$i.gen"    $typeMap[[int]$m.SMBIOSMemoryType]
-    Add-Line "mem.$i.speed"  $m.Speed
-    Add-Line "mem.$i.actual" $m.ConfiguredClockSpeed
-    Add-Line "mem.$i.size"   $m.Capacity
-    Add-Line "mem.$i.slot"   $m.DeviceLocator
-    $i++
-}
-
-$sysLetter = ($env:SystemDrive -replace ':', '')
-# 分区名里带物理磁盘序号（Disk #0, Partition #1），据此定位系统盘。
-$primaryIndex = $null
-foreach ($link in (Get-CimInstance Win32_LogicalDiskToPartition)) {
-    if ($link.Dependent.DeviceID -eq "${sysLetter}:") {
-        if ($link.Antecedent.DeviceID -match '^Disk #(\d+)') { $primaryIndex = [int]$Matches[1] }
-    }
-}
-$disks = @(Get-CimInstance Win32_DiskDrive)
-$primary = $disks | Where-Object { $_.Index -eq $primaryIndex } | Select-Object -First 1
-if (-not $primary) { $primary = $disks | Sort-Object Size -Descending | Select-Object -First 1 }
-if ($primary) {
-    Add-Line 'disk.model'  $primary.Model
-    Add-Line 'disk.bytes'  $primary.Size
-    Add-Line 'disk.iface'  $primary.InterfaceType
-}
-$i = 0
-foreach ($d in $disks) {
-    Add-Line "dsk.$i.model" $d.Model
-    Add-Line "dsk.$i.bytes" $d.Size
-    Add-Line "dsk.$i.iface" $d.InterfaceType
-    $i++
-}
-
-$i = 0
-foreach ($g in (Get-CimInstance Win32_VideoController)) {
-    Add-Line "gpu.$i.name"   $g.Name
-    Add-Line "gpu.$i.driver" $g.DriverVersion
-    if ($g.CurrentHorizontalResolution -and $g.CurrentVerticalResolution) {
-        Add-Line "gpu.$i.res" ("{0}x{1}" -f $g.CurrentHorizontalResolution, $g.CurrentVerticalResolution)
-    }
-    if ($g.CurrentRefreshRate) { Add-Line "gpu.$i.hz" $g.CurrentRefreshRate }
-    $i++
-}
-
-$classKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-$i = 0
-foreach ($k in (Get-ChildItem $classKey)) {
-    if ($k.PSChildName -match '^\d{4}$') {
-        $p = Get-ItemProperty $k.PSPath
-        if ($p.DriverDesc -and $p.'HardwareInformation.qwMemorySize') {
-            Add-Line "vram.$i.name"  $p.DriverDesc
-            Add-Line "vram.$i.bytes" ([int64]$p.'HardwareInformation.qwMemorySize')
-            $i++
-        }
-    }
-}
-
-$i = 0
-foreach ($m in (Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID)) {
-    $vendor = -join ($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
-    $name   = -join ($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
-    $id     = (($m.InstanceName -split '\\')[1]) -replace '_\d+$', ''
-    Add-Line "mon.$i.vendor" $vendor
-    Add-Line "mon.$i.name"   $name
-    Add-Line "mon.$i.id"     $id
-    $i++
-}
-$i = 0
-foreach ($d in (Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams)) {
-    $w = [double]$d.MaxHorizontalImageSize
-    $h = [double]$d.MaxVerticalImageSize
-    if ($w -gt 0 -and $h -gt 0) {
-        Add-Line "mon.$i.inch" ([math]::Round([math]::Sqrt($w * $w + $h * $h) / 2.54, 1))
-    }
-    $i++
-}
-
-$i = 0
-foreach ($s in (Get-CimInstance Win32_SoundDevice)) {
-    Add-Line "snd.$i.name"   $s.Name
-    Add-Line "snd.$i.vendor" $s.Manufacturer
-    $i++
-}
-
-$i = 0
-foreach ($n in (Get-CimInstance Win32_NetworkAdapter -Filter 'PhysicalAdapter=True')) {
-    Add-Line "net.$i.name"    $n.Name
-    Add-Line "net.$i.mac"     $n.MACAddress
-    Add-Line "net.$i.conn"    $n.NetConnectionID
-    Add-Line "net.$i.speed"   $n.Speed
-    Add-Line "net.$i.enabled" $n.NetEnabled
-    $i++
-}
-
-$bat = Get-CimInstance Win32_Battery | Select-Object -First 1
-if ($bat) {
-    Add-Line 'bat.present' 'true'
-    Add-Line 'bat.charge'  $bat.EstimatedChargeRemaining
-    Add-Line 'bat.full'    $bat.FullChargeCapacity
-    Add-Line 'bat.design'  $bat.DesignCapacity
-    if ($bat.BatteryStatus -eq 2) { Add-Line 'bat.ac' 'true' } else { Add-Line 'bat.ac' 'false' }
-    foreach ($b in (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity)) {
-        if ($b.FullChargedCapacity -gt 0) { Add-Line 'bat.full' $b.FullChargedCapacity }
-    }
-    foreach ($b in (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData)) {
-        if ($b.DesignedCapacity -gt 0) { Add-Line 'bat.design' $b.DesignedCapacity }
-    }
-    foreach ($b in (Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount)) {
-        if ($b.CycleCount -gt 0) { Add-Line 'bat.cycles' $b.CycleCount }
-    }
-}
-
-$lines | Out-File -FilePath $out -Encoding utf8
-"#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_key_value_lines() {
-        let text = "sys.vendor|COLORFUL\nsys.model|P16 23\ncpu.cores|10\nmem.0.size|17179869184\nmem.0.part|CT16G56C46S5.M8G1\n";
-        let summary = parse(text).expect("应能解析");
-        assert_eq!(summary.system_vendor.as_deref(), Some("COLORFUL"));
-        assert_eq!(summary.memory.len(), 1);
-        assert_eq!(summary.memory[0].size, Some(17_179_869_184));
-    }
-
-    #[test]
     fn infers_rated_speed_from_crucial_part_number() {
-        assert_eq!(rated_speed(Some("CT16G56C46S5.M8G1"), Some(5200)), Some(5600));
+        assert_eq!(
+            rated_speed(Some("CT16G56C46S5.M8G1"), Some(5200)),
+            Some(5600)
+        );
         assert_eq!(rated_speed(Some("M471A1K43DB1"), Some(3200)), Some(3200));
         assert_eq!(rated_speed(None, Some(4800)), Some(4800));
     }
 
     #[test]
     fn picks_discrete_gpu_and_localizes_vendor() {
-        let text = "gpu.0.name|GameViewer Virtual Display Adapter\ngpu.1.name|Intel(R) UHD Graphics\ngpu.2.name|NVIDIA GeForce RTX 4060 Laptop GPU\nsys.vendor|COLORFUL\nsys.model|P16 23\nsys.chassis|10\n";
-        let summary = parse(text).expect("应能解析");
-        let gpu = summary.primary_gpu().expect("应有主显卡");
-        assert!(gpu.name.contains("RTX 4060"));
+        let summary = Summary {
+            gpus: vec![
+                GpuDevice {
+                    name: "GameViewer Virtual Display Adapter".to_string(),
+                    ..Default::default()
+                },
+                GpuDevice {
+                    name: "Intel(R) UHD Graphics".to_string(),
+                    ..Default::default()
+                },
+                GpuDevice {
+                    name: "NVIDIA GeForce RTX 4060 Laptop GPU".to_string(),
+                    ..Default::default()
+                },
+            ],
+            system_vendor: Some("COLORFUL".to_string()),
+            system_model: Some("P16 23".to_string()),
+            chassis: Some(2),
+            ..Default::default()
+        };
+        assert!(summary.primary_gpu().unwrap().name.contains("RTX 4060"));
         assert_eq!(summary.machine(), "七彩虹 P16 23");
         assert_eq!(summary.chassis_label(), "笔记本电脑");
     }
 
     #[test]
-    fn localizes_os_caption() {
-        let text = "os.caption|Microsoft Windows 11 Pro\nos.arch|64 位\n";
-        let summary = parse(text).expect("应能解析");
-        assert_eq!(summary.os_label().as_deref(), Some("Windows 11 专业版 64 位"));
+    fn localizes_os_caption_and_build() {
+        let summary = Summary {
+            os_caption: Some("Microsoft Windows 11 Pro".to_string()),
+            os_arch: Some("64 位".to_string()),
+            os_build: Some("26300".to_string()),
+            os_ubr: Some("9711".to_string()),
+            os_display_version: Some("26H2".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            summary.os_label().as_deref(),
+            Some("Windows 11 专业版 64 位")
+        );
+        assert_eq!(
+            summary.os_build_detail().as_deref(),
+            Some("26300.9711 (26H2)")
+        );
     }
 
     #[test]
-    fn encodes_utf16_base64() {
-        // "a" 的 UTF-16LE 是 61 00，Base64 为 YQA=。
-        assert_eq!(encode_utf16_base64("a"), "YQA=");
-        assert_eq!(encode_utf16_base64("ab"), "YQBiAA==");
+    fn parses_monitor_id_and_size() {
+        assert_eq!(
+            monitor_id("DISPLAY\\BOE0A1F\\5&2e6b1c9d&0&UID4352"),
+            Some("BOE0A1F".to_string())
+        );
+        assert_eq!(monitor_inch(Some(34), Some(21)), Some(15.7));
+        assert_eq!(monitor_inch(None, Some(21)), None);
     }
 
-    /// 真实调用一次 WMI，验证脚本、编码与解析在本机可用。
-    /// 会启动 PowerShell，属于集成测试，默认忽略。
+    #[test]
+    fn converts_ole_date() {
+        // 2023-07-24 的 OLE 日期是 45131。
+        assert_eq!(ole_date(45_131.0).as_deref(), Some("2023-07-24"));
+        assert_eq!(ole_date(0.0), None);
+    }
+
+    /// 真实调用一次 WMI，验证 COM 调用与字段解析在本机可用。
+    /// 会访问 WMI 服务，属于集成测试，默认忽略。
     #[cfg(windows)]
     #[test]
-    #[ignore = "会启动 PowerShell，需要时执行 cargo test -- --ignored --nocapture"]
+    #[ignore = "会访问 WMI，需要时执行 cargo test -- --ignored --nocapture"]
     fn collects_from_wmi() {
         let summary = collect().expect("应能采集到整机明细");
         println!(
-            "机型={} · 系统={:?} · 版本={:?} · 内存={:?} · 显卡={:?}",
+            "机型={} · 系统={:?} · 版本={:?} · 内存={:?} · 显卡={:?} · 显示器={:?} · 电池={:?}",
             summary.machine(),
             summary.os_label(),
             summary.os_build_detail(),
             summary.memory.first().map(|module| module.label()),
             summary.primary_gpu().map(|gpu| gpu.name.clone()),
+            summary.monitors.first().map(|monitor| monitor.label()),
+            summary.battery.as_ref().and_then(|battery| battery.charge),
         );
         assert!(!summary.gpus.is_empty(), "应读到显卡列表");
         assert!(summary.os_label().is_some(), "应读到操作系统名称");
         assert!(!summary.disks.is_empty(), "应读到磁盘列表");
+        assert!(summary.primary_disk.is_some(), "应定位到系统盘");
     }
 }

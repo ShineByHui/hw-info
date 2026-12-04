@@ -63,17 +63,18 @@ cargo build --release
 
 硬件数据由 [`sysinfo`](https://crates.io/crates/sysinfo) 0.40 采集，窗口与界面由 [`cpui`](https://crates.io/crates/cpui) 0.1.3 渲染。
 
-整机型号、内存条厂商与频率、硬盘型号、独显显存、显示器面板、声卡与电池这些 sysinfo 覆盖不到的细节，在 Windows 上通过一次 PowerShell 调用批量读取 WMI/CIM（`Win32_ComputerSystem`、`Win32_PhysicalMemory`、`Win32_DiskDrive`、`Win32_VideoController`、`WmiMonitorID` 等）获得，脚本结果按 `key|value` 写入临时文件后由 Rust 解析。这次调用在后台线程执行，界面不会因此卡住，取不到时对应条目退回 sysinfo 数据。
+整机型号、内存条厂商与频率、硬盘型号、独显显存、显示器面板、声卡与电池这些 sysinfo 覆盖不到的细节，在 Windows 上通过 WMI 读取：`src/wmi.rs` 直接用 COM 接口（`ISWbemLocator` → `ISWbemServices`）执行 WQL，覆盖 `Win32_ComputerSystem`、`Win32_PhysicalMemory`、`Win32_DiskDrive`、`Win32_VideoController`、`WmiMonitorID` 等类；系统补丁号与显卡显存另从注册表读取。全部查询在本进程内完成，不启动 PowerShell 等子进程，也没有临时脚本落盘。查询在后台线程执行，界面不会因此卡住，取不到时对应条目退回 sysinfo 数据。
 
 主板、整机与 BIOS 型号在 Linux 下读取 `/sys/class/dmi/id/`，Windows 下同样来自 WMI。
 
 ## 实现要点
 
-- **纯 CPU 渲染**：CPUI 将整个界面绘制到内存位图后呈现，适合无 GPU 加速或远程环境。
+- **纯 CPU 渲染**：CPUI 将整个界面绘制到位图后呈现，适合无 GPU 加速或远程环境。
 - **低频重绘**：后台线程每秒唤醒一次界面，而不是持续 60 FPS 重绘，空闲时 CPU 占用很低。
 - **自绘图表**：面积曲线、环形仪表、进度条都通过 CPUI 的画布 API（矩形、线段、圆、文本）绘制，不引入额外图形库。
 - **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体。
-- **零新增依赖的 WMI**：把 PowerShell 脚本编码成 UTF-16LE Base64 交给 `-EncodedCommand` 执行，避免引入 WMI 绑定库，也绕开了控制台代码页导致的乱码。
+- **WMI 不用脚本**：早期版本把 PowerShell 脚本编码后交给 `powershell.exe` 执行，这种「隐藏窗口 + Base64 参数」的形态与恶意软件手法重合，容易被 EDR 拦截。现在改为直接调用 WMI 的 COM 自动化接口（`windows` crate 已随 sysinfo 进入依赖树，未新增包），顺带把采集耗时从 7–10 秒降到约 2 秒。
+- **显存取 64 位值**：WMI 的 `AdapterRAM` 是 32 位字段，8 GB 显存会溢出；DXGI 报的是可用显存（约 7.8 GB）。因此读注册表里驱动声明的 `qwMemorySize`。
 
 ## 项目结构
 
@@ -83,7 +84,8 @@ src/
 ├── app.rs       # 应用状态、数据采集、刷新节奏、页面路由
 ├── pages.rs     # 侧边栏、顶部工具栏与八个页面
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
-├── summary.rs   # 整机明细（Windows WMI/CIM，后台采集）
+├── summary.rs   # 整机明细（调用 WMI 组装数据，后台采集）
+├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
 └── format.rs    # 字节/速率/时长/日期/百分比等格式化
 ```
@@ -96,7 +98,7 @@ src/
 HW_INFO_TAB=1 cargo run   # 0 概览 · 1 基本信息 · 2 全部硬件 · 3 处理器 · 4 内存 · 5 存储 · 6 网络 · 7 系统
 ```
 
-采集函数附带一个可选的集成测试，真实跑一次 WMI，用来确认脚本与解析在本机可用：
+`summary` 模块附带一个可选的集成测试，真实访问一次 WMI，用来确认字段解析在本机可用：
 
 ```bash
 cargo test -- --ignored --nocapture
@@ -104,4 +106,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.1
+v0.1.2
