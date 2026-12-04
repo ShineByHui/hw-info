@@ -49,6 +49,11 @@ VersionInfoDescription={#MyAppDisplayName} 安装程序
 ; 更符合这里的习惯。D: 不存在或不是固定磁盘时（例如只剩光驱/网络盘符），
 ; 退回所选安装模式的标准目录。用户仍可在目录页改。
 DefaultDirName={code:GetDefaultDir}
+; 默认值 auto 会在"检测到已安装同一应用"时悄悄跳过选择目录页，
+; 装过一次之后再运行就看不到目录页了。这里固定为 no，每次都让用户确认路径。
+DisableDirPage=no
+; 升级时用上次的安装目录作为默认值，但仍显示目录页。
+UsePreviousAppDir=yes
 DefaultGroupName={#MyAppDisplayName}
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}

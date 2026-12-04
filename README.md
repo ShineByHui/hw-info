@@ -88,7 +88,7 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
 
 ```bash
-sudo tar -xzf hw-info-0.1.9-linux-x86_64.tar.gz -C / --strip-components=1
+sudo tar -xzf hw-info-0.1.10-linux-x86_64.tar.gz -C / --strip-components=1
 ```
 
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
@@ -159,4 +159,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.9
+v0.1.10
