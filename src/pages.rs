@@ -111,7 +111,7 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             });
                             ui.text("仅基本信息").text_sm().font_medium();
                         });
-                        ui.text("静态数据 · v0.1.8")
+                        ui.text("静态数据 · v0.1.9")
                             .text_sm()
                             .text_color(t.muted_foreground);
                     }
@@ -125,7 +125,7 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                                 .text_sm()
                                 .font_medium();
                         });
-                        ui.text(format!("每 {} 秒更新 · v0.1.8", app.interval))
+                        ui.text(format!("每 {} 秒更新 · v0.1.9", app.interval))
                             .text_sm()
                             .text_color(t.muted_foreground);
                     }

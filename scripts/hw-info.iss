@@ -26,6 +26,11 @@
 #ifndef MyArch
   #define MyArch "win64"
 #endif
+; 首选安装盘：该盘存在且是固定磁盘时装到 D:\hw-info，否则用标准目录。
+; 数据盘不在 D: 的机器可以用 /DDataDrive=E: 覆盖。
+#ifndef DataDrive
+  #define DataDrive "D:"
+#endif
 
 [Setup]
 ; AppId 是升级身份，永远不要改：换了 GUID 会变成并存安装。
@@ -40,7 +45,10 @@ AppUpdatesURL={#MyAppURL}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppDisplayName} 安装程序
-DefaultDirName={autopf}\{#MyAppName}
+; 默认装到数据盘 D:\hw-info：这是一个查看本机信息的工具，装在系统盘之外
+; 更符合这里的习惯。D: 不存在或不是固定磁盘时（例如只剩光驱/网络盘符），
+; 退回所选安装模式的标准目录。用户仍可在目录页改。
+DefaultDirName={code:GetDefaultDir}
 DefaultGroupName={#MyAppDisplayName}
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
@@ -94,6 +102,25 @@ Name: "{autodesktop}\{#MyAppDisplayName}"; Filename: "{app}\{#MyAppExeName}"; Ta
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppDisplayName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  // Win32 驱动器类型（GetDriveType）。只有真正的固定磁盘才算"有 D 盘"：
+  // 残留的光驱、U 盘或映射网络盘符不该成为安装目标。
+  DRIVE_FIXED = 3;
+
+function GetDriveType(lpRootPathName: String): Cardinal;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+// 默认安装目录：{#DataDrive}\hw-info（默认 D:）在该盘为固定磁盘时使用，
+// 否则用当前安装模式的标准位置（{autopf} 按用户时是
+// %LOCALAPPDATA%\Programs，所有用户时是 Program Files）。
+function GetDefaultDir(Param: String): String;
+begin
+  if GetDriveType('{#DataDrive}\') = DRIVE_FIXED then
+    Result := '{#DataDrive}\{#MyAppName}'
+  else
+    Result := ExpandConstant('{autopf}\{#MyAppName}');
+end;
+
 // 卸载时问一句要不要连界面偏好一起删（%APPDATA%\hw-info\ui.txt）。
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

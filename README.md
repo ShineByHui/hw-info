@@ -83,12 +83,12 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 | Linux | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop`）与同名 `.tar.gz` |
 | macOS | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` / `MAKE_DMG=1` 另行输出 zip / dmg |
 
-安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认按用户安装到 `%LOCALAPPDATA%\Programs\hw-info`，可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
+安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认装到 `D:\hw-info`（D: 不存在或不是固定磁盘时退回 `%LOCALAPPDATA%\Programs\hw-info`），数据盘不在 D: 的机器可加 `-DataDrive E:` 覆盖；可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
 
 Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
 
 ```bash
-sudo tar -xzf hw-info-0.1.8-linux-x86_64.tar.gz -C / --strip-components=1
+sudo tar -xzf hw-info-0.1.9-linux-x86_64.tar.gz -C / --strip-components=1
 ```
 
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
@@ -159,4 +159,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.8
+v0.1.9

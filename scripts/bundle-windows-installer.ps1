@@ -15,7 +15,9 @@
 
 param(
     [switch]$SkipBuild,
-    [string]$IsccPath
+    [string]$IsccPath,
+    # 首选安装盘（默认 D:）；该盘不是固定磁盘时安装程序会自动退回标准目录。
+    [string]$DataDrive
 )
 
 $ErrorActionPreference = "Stop"
@@ -107,11 +109,14 @@ if (-not (Test-Path "dist")) { New-Item -ItemType Directory -Path "dist" | Out-N
 $Setup = Join-Path $Root "dist\hw-info-$Version-$InnoArch.exe"
 if (Test-Path $Setup) { Remove-Item -Force $Setup }
 
-& $Iscc `
-    "/DMyAppVersion=$Version" `
-    "/DOutputDir=$Root\dist" `
-    "/DMyArch=$InnoArch" `
-    (Join-Path $Root "scripts\hw-info.iss")
+$Defines = @(
+    "/DMyAppVersion=$Version",
+    "/DOutputDir=$Root\dist",
+    "/DMyArch=$InnoArch"
+)
+if ($DataDrive) { $Defines += "/DDataDrive=$DataDrive" }
+
+& $Iscc @Defines (Join-Path $Root "scripts\hw-info.iss")
 
 if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
     throw "ISCC failed with exit code $LASTEXITCODE"
