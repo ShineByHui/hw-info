@@ -5,6 +5,7 @@
 mod app;
 mod dmi;
 mod format;
+mod info;
 mod pages;
 mod summary;
 mod ui_kit;

@@ -125,6 +125,15 @@ pub fn fmt_link_speed(bits_per_second: u64) -> String {
     }
 }
 
+/// 频率（MHz）格式化为 GHz。
+pub fn fmt_freq(mhz: u64) -> String {
+    if mhz == 0 {
+        "—".to_string()
+    } else {
+        format!("{:.2} GHz", mhz as f64 / 1000.0)
+    }
+}
+
 /// 磁盘类型的中文名称。
 pub fn disk_kind(kind: &sysinfo::DiskKind) -> &'static str {
     match kind {

@@ -125,6 +125,17 @@ impl Row {
     pub fn date(&self, name: &str) -> Option<f64> {
         f64::try_from(&self.property(name)?).ok()
     }
+
+    /// 解析 CIM 时间字符串（`20230724000000.000000+000`）里的日期部分。
+    pub fn cim_date(&self, name: &str) -> Option<String> {
+        let text = BSTR::try_from(&self.property(name)?).ok()?.to_string();
+        let digits: String = text.chars().take(8).collect();
+        if digits.len() == 8 && digits.chars().all(|character| character.is_ascii_digit()) {
+            Some(format!("{}-{}-{}", &digits[0..4], &digits[4..6], &digits[6..8]))
+        } else {
+            None
+        }
+    }
 }
 
 /// 读取注册表字符串值（`REG_SZ`）。

@@ -128,6 +128,8 @@ pub struct HwApp {
     /// 整机明细是否仍在后台采集中。
     pub summary_loading: bool,
     summary_rx: Option<std::sync::mpsc::Receiver<crate::summary::Summary>>,
+    /// 点了「导出」后待写入文件的文本，等保存对话框返回路径。
+    pub pending_export: Option<String>,
 
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
@@ -196,6 +198,7 @@ impl HwApp {
             summary: None,
             summary_loading,
             summary_rx,
+            pending_export: None,
             cpu_history,
             mem_history,
             rx_history: VecDeque::from(vec![0.0f32; HISTORY]),

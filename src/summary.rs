@@ -570,8 +570,11 @@ fn collect() -> Option<Summary> {
             .and_then(|row| value(row.text("SMBIOSBIOSVersion"))),
         bios_date: bios
             .as_ref()
-            .and_then(|row| row.date("ReleaseDate"))
-            .and_then(ole_date),
+            .and_then(|row| {
+                // 自动化接口可能返回 VT_DATE，也可能返回 CIM 时间字符串。
+                row.cim_date("ReleaseDate")
+                    .or_else(|| row.date("ReleaseDate").and_then(ole_date))
+            }),
         os_caption: os.as_ref().and_then(|row| value(row.text("Caption"))),
         os_build,
         os_ubr,
