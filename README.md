@@ -55,7 +55,8 @@ cargo build --release
 
 ### 运行环境
 
-- **Linux**：需要 fontconfig 与一款中文字体（如 `fonts-noto-cjk`）。CPUI 在 Linux 上通过 fontconfig 的 `sans-serif:lang=zh-cn` 查询挑字体，程序把 `FontSet::cjk_language` 固定为 `zh-cn`，避免系统 locale 是日文/韩文时汉字被挑成别的字形。没装中文字体时中文会显示为方块。X11 / Wayland 均可。
+- **Linux**：需要 fontconfig 与一款中文字体（如 `fonts-noto-cjk`）。CPUI 在 Linux 上通过 fontconfig 的 `sans-serif:lang=zh-cn` 查询挑字体，程序把 `FontSet::cjk_language` 固定为 `zh-cn`，避免系统 locale 是日文/韩文时汉字被挑成别的字形。没装中文字体时中文会显示为方块。
+- **Linux 优先走 X11**：GNOME 的 Wayland 会话不提供 `zxdg_decoration_manager_v1`，窗口标题栏会由 winit 自绘（sctk-adwaita），而它渲染标题只用单一字体、没有回退链，标题就会显示成方框（界面正文由 CPUI 自己排版，不受影响）。因此程序检测到 `DISPLAY` 时清掉 `WAYLAND_DISPLAY`，交给 XWayland，让窗口管理器用 Pango 画标题；没有 XWayland 时仍用 Wayland，也可设 `HW_INFO_NATIVE_WAYLAND=1` 强制原生 Wayland（此时标题可能显示为方框）。
 - **macOS / Windows**：直接使用系统自带字体，无需额外配置。
 - GPU 信息依赖平台支持，取不到时对应卡片会显示提示，不影响其他功能。
 
@@ -161,4 +162,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.10
+v0.1.11

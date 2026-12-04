@@ -40,7 +40,31 @@ fn main() -> Result<(), cpui::Error> {
         options = options.icon(icon);
     }
 
+    #[cfg(target_os = "linux")]
+    prefer_x11();
+
     cpui::run(options, app::HwApp::new())
+}
+
+/// Linux 上优先走 X11（XWayland），让窗口管理器画标题栏。
+///
+/// GNOME 的 Wayland 会话不提供 `zxdg_decoration_manager_v1`，winit 于是自己画标题栏
+/// （sctk-adwaita）。它渲染标题只用单一字体、没有回退链，字体里查不到汉字就把整条标题
+/// 画成方框；而界面正文是 CPUI 自己排版的，有中文回退，所以只有标题难看。
+/// 交给 XWayland 后标题栏由窗口管理器用 Pango 绘制，中文正常。
+///
+/// 没有 XWayland（`DISPLAY` 未设置）时继续用 Wayland；想强制用原生 Wayland 的，
+/// 设环境变量 `HW_INFO_NATIVE_WAYLAND=1`。
+#[cfg(target_os = "linux")]
+fn prefer_x11() {
+    if std::env::var_os("HW_INFO_NATIVE_WAYLAND").is_some() {
+        return;
+    }
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    // SAFETY: 此时还没创建窗口与任何线程，环境变量只被本线程读写。
+    unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
 }
 
 /// 窗口图标与 exe 资源共用 [`icon::rgba`] 的绘制结果。
