@@ -53,9 +53,21 @@ cargo build --release
 
 ### 运行环境
 
-- **Linux**：需要 fontconfig 与一款中文字体（如 Noto Sans CJK），CPUI 通过系统字体渲染中文。X11 / Wayland 均可。
-- **macOS / Windows**：直接使用系统自带字体，一般无需额外配置。
+- **Linux**：需要 fontconfig 与一款中文字体（如 `fonts-noto-cjk`）。程序会把 `FontSet::cjk_language` 设为 `zh-cn` 让字体系统按中文挑选字形，并扫描 `/usr/share/fonts` 等目录把找到的中文字体文件加进回退链；都找不到时启动后弹一次提示，界面文字会显示为方块。X11 / Wayland 均可。
+- **macOS / Windows**：直接使用系统自带字体，无需额外配置。
 - GPU 信息依赖平台支持，取不到时对应卡片会显示提示，不影响其他功能。
+
+## 跨平台程度
+
+三个平台的编译目标是通的（本项目在 Windows 上交叉 `cargo check` 过 `x86_64-unknown-linux-gnu` 与 `x86_64-apple-darwin`），但**型号级明细目前只有 Windows 完整**：
+
+| 数据 | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| 处理器 / 内存总量 / 磁盘容量 / 网卡 | sysinfo | sysinfo | sysinfo |
+| 整机型号、主板、BIOS | WMI | `/sys/class/dmi/id` | — |
+| 内存条、硬盘型号、显卡显存、显示器、声卡、电池 | WMI + 注册表 | — | — |
+
+非 Windows 平台缺少的字段在「基本信息」页显示为「—」，不会编造数据。界面形态选择按平台存放在 `%APPDATA%\hw-info`、`~/Library/Application Support/hw-info` 或 `$XDG_CONFIG_HOME/hw-info`。
 
 ## 操作
 
@@ -79,7 +91,7 @@ cargo build --release
 - **纯 CPU 渲染**：CPUI 将整个界面绘制到位图后呈现，适合无 GPU 加速或远程环境。
 - **低频重绘**：后台线程每秒唤醒一次界面，而不是持续 60 FPS 重绘，空闲时 CPU 占用很低。
 - **自绘图表**：面积曲线、环形仪表、进度条都通过 CPUI 的画布 API（矩形、线段、圆、文本）绘制，不引入额外图形库。
-- **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体。
+- **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体；Linux 上额外设置 `FontSet::cjk_language` 并扫描本机中文字体文件，降低"装了字体但字体系统没挑中"的概率。
 - **WMI 不用脚本**：早期版本把 PowerShell 脚本编码后交给 `powershell.exe` 执行，这种「隐藏窗口 + Base64 参数」的形态与恶意软件手法重合，容易被 EDR 拦截。现在改为直接调用 WMI 的 COM 自动化接口（`windows` crate 已随 sysinfo 进入依赖树，未新增包），顺带把采集耗时从 7–10 秒降到约 2 秒。
 - **显存取 64 位值**：WMI 的 `AdapterRAM` 是 32 位字段，8 GB 显存会溢出；DXGI 报的是可用显存（约 7.8 GB）。因此读注册表里驱动声明的 `qwMemorySize`。
 
@@ -92,6 +104,7 @@ src/
 ├── pages.rs     # 侧边栏、顶部工具栏与八个页面
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
 ├── info.rs      # 「基本信息」页的数据模型（渲染、复制、导出共用）
+├── fonts.rs     # Linux 中文字体探测（cjk_language + 字体文件回退）
 ├── summary.rs   # 整机明细（调用 WMI 组装数据，后台采集）
 ├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
@@ -114,4 +127,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.4
+v0.1.5

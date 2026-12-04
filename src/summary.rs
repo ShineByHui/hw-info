@@ -663,6 +663,7 @@ fn monitors(namespace: &Connection) -> Vec<Monitor> {
 }
 
 /// 从 `DISPLAY\BOE0A1F\5&2e6...` 里取出面板型号。
+#[cfg(any(windows, test))]
 fn monitor_id(instance: &str) -> Option<String> {
     let id = instance.split('\\').nth(1)?.trim();
     let id = id.split('_').next().unwrap_or(id).trim();
@@ -670,6 +671,7 @@ fn monitor_id(instance: &str) -> Option<String> {
 }
 
 /// EDID 用厘米记录可视区域宽高，换算成对角线英寸。
+#[cfg(any(windows, test))]
 fn monitor_inch(width_cm: Option<u32>, height_cm: Option<u32>) -> Option<f32> {
     let (width, height) = (width_cm? as f32, height_cm? as f32);
     if width <= 0.0 || height <= 0.0 {
@@ -705,6 +707,7 @@ fn battery(cim: &Connection, namespace: Option<&Connection>) -> Option<Battery> 
 }
 
 /// OLE 自动化日期（1899-12-30 起的天数）转成 `YYYY-MM-DD`。
+#[cfg(any(windows, test))]
 fn ole_date(days: f64) -> Option<String> {
     if !days.is_finite() || days <= 0.0 {
         return None;
@@ -715,6 +718,7 @@ fn ole_date(days: f64) -> Option<String> {
 }
 
 /// SMBIOS 内存类型码。
+#[cfg(any(windows, test))]
 fn memory_generation(code: u32) -> Option<&'static str> {
     Some(match code {
         20 => "DDR",
@@ -732,6 +736,7 @@ fn memory_generation(code: u32) -> Option<&'static str> {
 }
 
 /// 过滤固件常见的占位符，例如 `Not Applicable`、`Default string`。
+#[cfg(any(windows, test))]
 fn value(text: Option<String>) -> Option<String> {
     const PLACEHOLDERS: [&str; 9] = [
         "None",
@@ -756,6 +761,7 @@ fn value(text: Option<String>) -> Option<String> {
 /// WMI 的 `Speed` 只反映内存当前的时钟，主板降频时会低于标称值。
 /// 英睿达 / 美光的 `CT` 系列型号把标称频率编码在型号里
 /// （`CT16G56C46S5` 中的 `56` 即 5600），据此还原标称值。
+#[cfg(any(windows, test))]
 fn rated_speed(part: Option<&str>, reported: Option<u32>) -> Option<u32> {
     if let Some(part) = part {
         let upper = part.to_uppercase();
@@ -942,6 +948,23 @@ mod tests {
         // 2023-07-24 的 OLE 日期是 45131。
         assert_eq!(ole_date(45_131.0).as_deref(), Some("2023-07-24"));
         assert_eq!(ole_date(0.0), None);
+    }
+
+    #[test]
+    fn filters_firmware_placeholders() {
+        assert_eq!(value(Some("Not Applicable".to_string())), None);
+        assert_eq!(value(Some("   ".to_string())), None);
+        assert_eq!(
+            value(Some("  COLORFUL  ".to_string())).as_deref(),
+            Some("COLORFUL")
+        );
+    }
+
+    #[test]
+    fn maps_smbios_memory_type() {
+        assert_eq!(memory_generation(34), Some("DDR5"));
+        assert_eq!(memory_generation(26), Some("DDR4"));
+        assert_eq!(memory_generation(99), None);
     }
 
     /// 真实调用一次 WMI，验证 COM 调用与字段解析在本机可用。

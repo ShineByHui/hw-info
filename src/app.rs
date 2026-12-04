@@ -163,6 +163,8 @@ pub struct HwApp {
     summary_rx: Option<std::sync::mpsc::Receiver<crate::summary::Summary>>,
     /// 点了「导出」后待写入文件的文本，等保存对话框返回路径。
     pub pending_export: Option<String>,
+    /// Linux 上没装中文字体时提示一次。
+    pub font_warning: bool,
 
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
@@ -249,6 +251,7 @@ impl HwApp {
             summary_loading,
             summary_rx,
             pending_export: None,
+            font_warning: crate::fonts::lacks_cjk_font(),
             cpu_history,
             mem_history,
             rx_history: VecDeque::from(vec![0.0f32; HISTORY]),
@@ -473,6 +476,12 @@ impl App for HwApp {
         self.start_ticker(ui);
         self.poll_summary();
 
+        if self.font_warning {
+            self.font_warning = false;
+            ui.toast("未检测到中文字体，界面文字可能显示为方块")
+                .warning();
+        }
+
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
         // 基本信息模式只看静态数据，不必周期采样。
         if self.mode == ViewMode::Monitor && (self.force_refresh || (due && !self.paused)) {
@@ -506,10 +515,53 @@ fn push_history(history: &mut VecDeque<f32>, value: f32) {
     history.push_back(value.max(0.0));
 }
 
-/// 用户上次选择的界面形态，存在 `%APPDATA%\hw-info\ui.txt`。
+/// 用户上次选择的界面形态，按平台放在各自的配置目录里：
+/// Windows `%APPDATA%\hw-info\ui.txt`、macOS `~/Library/Application Support`、
+/// Linux `$XDG_CONFIG_HOME` 或 `~/.config`。
 fn settings_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    Some(std::path::PathBuf::from(base).join("hw-info").join("ui.txt"))
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("APPDATA")?;
+        return Some(
+            std::path::PathBuf::from(base)
+                .join("hw-info")
+                .join("ui.txt"),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            std::path::PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("hw-info")
+                .join("ui.txt"),
+        );
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !base.is_empty() {
+                return Some(
+                    std::path::PathBuf::from(base)
+                        .join("hw-info")
+                        .join("ui.txt"),
+                );
+            }
+        }
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            std::path::PathBuf::from(home)
+                .join(".config")
+                .join("hw-info")
+                .join("ui.txt"),
+        );
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
 }
 
 fn load_mode() -> ViewMode {
