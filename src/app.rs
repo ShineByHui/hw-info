@@ -35,6 +35,17 @@ impl Tab {
         Tab::System,
     ];
 
+    /// 实时监控模式下的页面，不含「基本信息」。
+    pub const MONITOR: [Tab; 7] = [
+        Tab::Overview,
+        Tab::Hardware,
+        Tab::Cpu,
+        Tab::Memory,
+        Tab::Storage,
+        Tab::Network,
+        Tab::System,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Tab::Overview => "概览",
@@ -71,6 +82,24 @@ impl Tab {
             Tab::Storage => IconName::HardDrive,
             Tab::Network => IconName::Wifi,
             Tab::System => IconName::Info,
+        }
+    }
+}
+
+/// 界面的两种形态：只看静态硬件信息，或看实时监控。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    /// 只展示「基本信息」，不做负载轮询。
+    Basic,
+    /// 展示概览、处理器、内存等实时页面。
+    Monitor,
+}
+
+impl ViewMode {
+    pub fn title(self) -> &'static str {
+        match self {
+            ViewMode::Basic => "基本信息",
+            ViewMode::Monitor => "实时监控",
         }
     }
 }
@@ -116,6 +145,10 @@ impl StaticInfo {
 
 pub struct HwApp {
     pub tab: Tab,
+    /// 当前界面形态，决定侧边栏显示哪些页面。
+    pub mode: ViewMode,
+    /// 从监控模式切回基本信息前停留的监控页。
+    pub last_monitor_tab: Tab,
     pub sys: System,
     pub disks: Option<Disks>,
     pub networks: Option<Networks>,
@@ -181,14 +214,31 @@ impl HwApp {
         }
 
         // 允许通过环境变量直接打开某个页面，便于截图与演示。
-        let tab = std::env::var("HW_INFO_TAB")
+        let env_tab = std::env::var("HW_INFO_TAB")
             .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .and_then(|i| Tab::ALL.get(i).copied())
-            .unwrap_or(Tab::Overview);
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|index| Tab::ALL.get(index).copied());
+        // 默认只看基本信息；上次的选择记在用户配置里。
+        let mode = env_tab
+            .map(|tab| {
+                if tab == Tab::Basic {
+                    ViewMode::Basic
+                } else {
+                    ViewMode::Monitor
+                }
+            })
+            .unwrap_or_else(load_mode);
+        let last_monitor_tab = Tab::Overview;
+        let tab = match (env_tab, mode) {
+            (Some(tab), _) => tab,
+            (None, ViewMode::Basic) => Tab::Basic,
+            (None, ViewMode::Monitor) => last_monitor_tab,
+        };
 
         HwApp {
             tab,
+            mode,
+            last_monitor_tab,
             sys,
             disks,
             networks,
@@ -231,6 +281,26 @@ impl HwApp {
                 waker.wake();
             }
         });
+    }
+
+    /// 切换界面形态，并记住选择。
+    pub fn set_mode(&mut self, mode: ViewMode) {
+        if self.mode == mode {
+            return;
+        }
+        if self.mode == ViewMode::Monitor {
+            self.last_monitor_tab = self.tab;
+        }
+        self.mode = mode;
+        self.tab = match mode {
+            ViewMode::Basic => Tab::Basic,
+            ViewMode::Monitor => {
+                // 切回来时立刻采一次，避免看到陈旧的曲线。
+                self.force_refresh = true;
+                self.last_monitor_tab
+            }
+        };
+        save_mode(mode);
     }
 
     /// 后台采集完成后取回结果；通道断开说明采集失败，不再等待。
@@ -404,7 +474,8 @@ impl App for HwApp {
         self.poll_summary();
 
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
-        if self.force_refresh || (due && !self.paused) {
+        // 基本信息模式只看静态数据，不必周期采样。
+        if self.mode == ViewMode::Monitor && (self.force_refresh || (due && !self.paused)) {
             self.force_refresh = false;
             self.refresh(Instant::now());
         }
@@ -433,4 +504,37 @@ fn push_history(history: &mut VecDeque<f32>, value: f32) {
         history.pop_front();
     }
     history.push_back(value.max(0.0));
+}
+
+/// 用户上次选择的界面形态，存在 `%APPDATA%\hw-info\ui.txt`。
+fn settings_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(base).join("hw-info").join("ui.txt"))
+}
+
+fn load_mode() -> ViewMode {
+    settings_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| {
+            if text.trim() == "monitor" {
+                ViewMode::Monitor
+            } else {
+                ViewMode::Basic
+            }
+        })
+        .unwrap_or(ViewMode::Basic)
+}
+
+fn save_mode(mode: ViewMode) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = match mode {
+        ViewMode::Basic => "basic",
+        ViewMode::Monitor => "monitor",
+    };
+    let _ = std::fs::write(path, text);
 }

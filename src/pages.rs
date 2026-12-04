@@ -2,7 +2,7 @@
 
 use cpui::{Align, Color, FileDialog, IconName, Sizing, Style, Theme, Ui};
 
-use crate::app::{HwApp, Tab};
+use crate::app::{HwApp, Tab, ViewMode};
 use crate::format::{
     disk_kind, fmt_bytes, fmt_freq, fmt_percent, fmt_rate, fmt_uint, fmt_uptime, fmt_unix_utc,
     load_color,
@@ -48,9 +48,52 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                     });
                 });
 
-            ui.sidebar_label("导航");
-            for tab in Tab::ALL {
-                ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+            // 两种界面形态的切换：只看基本信息，或看实时监控。
+            ui.row().w_fill().gap(6).pb(10).children(|ui| {
+                if app.mode == ViewMode::Basic {
+                    let _ = ui
+                        .button(ViewMode::Basic.title())
+                        .small()
+                        .w_fill()
+                        .primary();
+                } else if ui
+                    .button(ViewMode::Basic.title())
+                    .small()
+                    .w_fill()
+                    .ghost()
+                    .clicked()
+                {
+                    app.set_mode(ViewMode::Basic);
+                }
+                if app.mode == ViewMode::Monitor {
+                    let _ = ui
+                        .button(ViewMode::Monitor.title())
+                        .small()
+                        .w_fill()
+                        .primary();
+                } else if ui
+                    .button(ViewMode::Monitor.title())
+                    .small()
+                    .w_fill()
+                    .ghost()
+                    .clicked()
+                {
+                    app.set_mode(ViewMode::Monitor);
+                }
+            });
+
+            match app.mode {
+                ViewMode::Basic => {
+                    ui.sidebar_label("静态信息");
+                    let tab = Tab::Basic;
+                    ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+                }
+                ViewMode::Monitor => {
+                    ui.sidebar_label("实时监控");
+                    for tab in Tab::MONITOR {
+                        ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+                    }
+                }
             }
 
             ui.spacer();
@@ -60,19 +103,32 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 .p(10)
                 .bg(t.muted)
                 .rounded(t.radius_sm)
-                .children(|ui| {
-                    ui.row().gap(6).items_center().children(|ui| {
-                        let color = if app.paused { t.warning } else { t.success };
-                        let _ = ui.canvas(8.0, 8.0).paint(move |p| {
-                            p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, color);
+                .children(|ui| match app.mode {
+                    ViewMode::Basic => {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            let _ = ui.canvas(8.0, 8.0).paint(move |p| {
+                                p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, t.accent);
+                            });
+                            ui.text("仅基本信息").text_sm().font_medium();
                         });
-                        ui.text(if app.paused { "已暂停" } else { "自动刷新中" })
+                        ui.text("静态数据 · v0.1.4")
                             .text_sm()
-                            .font_medium();
-                    });
-                    ui.text(format!("每 {} 秒更新 · v0.1.3", app.interval))
-                        .text_sm()
-                        .text_color(t.muted_foreground);
+                            .text_color(t.muted_foreground);
+                    }
+                    ViewMode::Monitor => {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            let color = if app.paused { t.warning } else { t.success };
+                            let _ = ui.canvas(8.0, 8.0).paint(move |p| {
+                                p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, color);
+                            });
+                            ui.text(if app.paused { "已暂停" } else { "自动刷新中" })
+                                .text_sm()
+                                .font_medium();
+                        });
+                        ui.text(format!("每 {} 秒更新 · v0.1.4", app.interval))
+                            .text_sm()
+                            .text_color(t.muted_foreground);
+                    }
                 });
         });
 }
@@ -116,7 +172,7 @@ fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
 
             ui.row().gap(8).items_center().children(|ui| {
                 // 基本信息页支持把整页内容复制到剪贴板或导出成文本文件。
-                if app.tab == Tab::Basic {
+                if app.mode == ViewMode::Basic {
                     if ui.button("复制").icon(IconName::Copy).small().clicked() {
                         let text = BasicInfo::collect(app).to_text();
                         ui.copy_text(text);
@@ -136,29 +192,32 @@ fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                         );
                     }
                 }
-                if app.paused {
-                    let _ = ui.badge("已暂停").warning();
-                } else {
-                    let _ = ui.badge("实时").success();
-                }
-                let _ = ui.select(&mut app.interval, &INTERVALS).small().w(92);
-                let pause_label = if app.paused { "继续" } else { "暂停" };
-                let pause_icon = if app.paused { IconName::Play } else { IconName::Pause };
-                if ui
-                    .button(pause_label)
-                    .icon(pause_icon)
-                    .small()
-                    .clicked()
-                {
-                    app.paused = !app.paused;
-                }
-                if ui
-                    .button("立即刷新")
-                    .icon(IconName::Refresh)
-                    .small()
-                    .clicked()
-                {
-                    app.force_refresh = true;
+                // 刷新节奏只对监控页面有意义。
+                if app.mode == ViewMode::Monitor {
+                    if app.paused {
+                        let _ = ui.badge("已暂停").warning();
+                    } else {
+                        let _ = ui.badge("实时").success();
+                    }
+                    let _ = ui.select(&mut app.interval, &INTERVALS).small().w(92);
+                    let pause_label = if app.paused { "继续" } else { "暂停" };
+                    let pause_icon = if app.paused { IconName::Play } else { IconName::Pause };
+                    if ui
+                        .button(pause_label)
+                        .icon(pause_icon)
+                        .small()
+                        .clicked()
+                    {
+                        app.paused = !app.paused;
+                    }
+                    if ui
+                        .button("立即刷新")
+                        .icon(IconName::Refresh)
+                        .small()
+                        .clicked()
+                    {
+                        app.force_refresh = true;
+                    }
                 }
             });
 
