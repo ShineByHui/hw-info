@@ -7,6 +7,8 @@ mod dmi;
 mod format;
 mod icon;
 mod info;
+#[cfg(target_os = "linux")]
+mod linux;
 mod pages;
 mod summary;
 mod ui_kit;
@@ -16,6 +18,12 @@ mod wmi;
 use cpui::{Appearance, Bitmap, Color, Options, Theme};
 
 fn main() -> Result<(), cpui::Error> {
+    // 提权子进程模式：只把 SMBIOS 表写到 stdout，不创建窗口。
+    #[cfg(target_os = "linux")]
+    if std::env::args().skip(1).any(|arg| arg == "--dump-dmi") {
+        dump_dmi();
+    }
+
     let accent = Color::hex(icon::ACCENT);
     let light = Theme::light().with_accent(accent).with_radius(10.0);
     let dark = Theme::dark().with_accent(accent).with_radius(10.0);
@@ -44,6 +52,26 @@ fn main() -> Result<(), cpui::Error> {
     prefer_x11();
 
     cpui::run(options, app::HwApp::new())
+}
+
+/// `--dump-dmi`：把 SMBIOS 结构表原样写到 stdout。
+///
+/// 由应用通过 `pkexec` 以 root 调起，只做这一件事，写完就退出；
+/// 主进程始终以普通用户身份运行，不需要任何常驻权限。
+#[cfg(target_os = "linux")]
+fn dump_dmi() -> ! {
+    use std::io::Write;
+    match std::fs::read("/sys/firmware/dmi/tables/DMI") {
+        Ok(table) if !table.is_empty() => {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(&table);
+            let _ = stdout.flush();
+            std::process::exit(0);
+        }
+        Ok(_) => eprintln!("SMBIOS 表为空：固件没有提供内存条信息"),
+        Err(error) => eprintln!("无法读取 SMBIOS 表：{error}"),
+    }
+    std::process::exit(1);
 }
 
 /// Linux 上优先走 X11（XWayland），让窗口管理器画标题栏。

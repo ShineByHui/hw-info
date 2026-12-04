@@ -66,6 +66,8 @@ pub struct DiskDevice {
     pub bytes: Option<u64>,
     /// WMI 报告的接口类型；NVMe 设备通常显示为 `SCSI`。
     pub interface: Option<String>,
+    /// 介质类型（固态 / 机械），由平台各自判断。
+    pub kind: Option<String>,
 }
 
 impl DiskDevice {
@@ -231,6 +233,8 @@ pub struct Summary {
     pub os_ubr: Option<String>,
     /// 功能更新代号，例如 `26H2`。
     pub os_display_version: Option<String>,
+    /// 内核版本（Linux），Windows 上没有这个概念。
+    pub os_kernel: Option<String>,
     pub os_arch: Option<String>,
     pub memory: Vec<MemoryModule>,
     pub primary_disk: Option<DiskDevice>,
@@ -306,17 +310,21 @@ impl Summary {
         })
     }
 
-    /// 完整版本号，例如 `26300.9711 (26H2)`。
+    /// 完整版本号，例如 `26300.9711 (26H2)`；Linux 上退化成 `内核 6.14.0`。
     pub fn os_build_detail(&self) -> Option<String> {
-        let build = self.os_build.as_ref()?;
-        let mut text = match &self.os_ubr {
-            Some(ubr) => format!("{build}.{ubr}"),
-            None => build.clone(),
-        };
-        if let Some(display) = &self.os_display_version {
-            text.push_str(&format!(" ({display})"));
+        if let Some(build) = &self.os_build {
+            let mut text = match &self.os_ubr {
+                Some(ubr) => format!("{build}.{ubr}"),
+                None => build.clone(),
+            };
+            if let Some(display) = &self.os_display_version {
+                text.push_str(&format!(" ({display})"));
+            }
+            return Some(text);
         }
-        Some(text)
+        self.os_kernel
+            .as_ref()
+            .map(|kernel| format!("内核 {kernel}"))
     }
 
     /// 主板名称，例如 `七彩虹 P16 23`。
@@ -394,6 +402,7 @@ impl Summary {
         Some(crate::dmi::DmiInfo {
             system_vendor: self.system_vendor.clone(),
             product_name: self.system_model.clone(),
+            product_version: self.system_type.clone(),
             product_family: None,
             board_vendor: self.board_vendor.clone(),
             board_name: self.board_name.clone(),
@@ -405,12 +414,13 @@ impl Summary {
     }
 }
 
-/// 后台采集整机明细。Windows 上返回结果通道，其他平台返回 `None`。
+/// 后台采集整机明细。有平台实现的系统返回结果通道，其余返回 `None`。
 ///
 /// WMI 查询是同步的，全部跑完约 1～2 秒，因此放在后台线程，
-/// 界面先渲染，结果到了再刷新一帧。
+/// 界面先渲染，结果到了再刷新一帧。Linux 上只是读若干 sysfs 文件，
+/// 但同样不必阻塞首帧。
 pub fn spawn() -> Option<Receiver<Summary>> {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "linux")) {
         return None;
     }
     let (tx, rx) = mpsc::channel();
@@ -470,15 +480,22 @@ fn collect() -> Option<Summary> {
             model: value(row.text("Model")),
             bytes: row.u64("Size"),
             interface: value(row.text("InterfaceType")),
+            kind: None,
         })
         .collect();
     // 系统盘优先，取不到关联关系时退回容量最大的那块。
     let primary_disk = primary_disk_index(&cim)
-        .and_then(|index| first(&cim, &format!("SELECT * FROM Win32_DiskDrive WHERE Index = {index}")))
+        .and_then(|index| {
+            first(
+                &cim,
+                &format!("SELECT * FROM Win32_DiskDrive WHERE Index = {index}"),
+            )
+        })
         .map(|row| DiskDevice {
             model: value(row.text("Model")),
             bytes: row.u64("Size"),
             interface: value(row.text("InterfaceType")),
+            kind: None,
         })
         .or_else(|| {
             disks
@@ -557,29 +574,35 @@ fn collect() -> Option<Summary> {
     Some(Summary {
         system_vendor,
         system_model,
-        system_type: computer.as_ref().and_then(|row| value(row.text("SystemType"))),
+        system_type: computer
+            .as_ref()
+            .and_then(|row| value(row.text("SystemType"))),
         chassis: computer
             .as_ref()
             .and_then(|row| row.u32("PCSystemType"))
             .filter(|value| *value > 0),
-        board_vendor: board.as_ref().and_then(|row| value(row.text("Manufacturer"))),
+        board_vendor: board
+            .as_ref()
+            .and_then(|row| value(row.text("Manufacturer"))),
         board_name: board.as_ref().and_then(|row| value(row.text("Product"))),
-        bios_vendor: bios.as_ref().and_then(|row| value(row.text("Manufacturer"))),
+        bios_vendor: bios
+            .as_ref()
+            .and_then(|row| value(row.text("Manufacturer"))),
         bios_version: bios
             .as_ref()
             .and_then(|row| value(row.text("SMBIOSBIOSVersion"))),
-        bios_date: bios
-            .as_ref()
-            .and_then(|row| {
-                // 自动化接口可能返回 VT_DATE，也可能返回 CIM 时间字符串。
-                row.cim_date("ReleaseDate")
-                    .or_else(|| row.date("ReleaseDate").and_then(ole_date))
-            }),
+        bios_date: bios.as_ref().and_then(|row| {
+            // 自动化接口可能返回 VT_DATE，也可能返回 CIM 时间字符串。
+            row.cim_date("ReleaseDate")
+                .or_else(|| row.date("ReleaseDate").and_then(ole_date))
+        }),
         os_caption: os.as_ref().and_then(|row| value(row.text("Caption"))),
         os_build,
         os_ubr,
         os_display_version,
-        os_arch: os.as_ref().and_then(|row| value(row.text("OSArchitecture"))),
+        os_arch: os
+            .as_ref()
+            .and_then(|row| value(row.text("OSArchitecture"))),
         memory,
         primary_disk,
         disks,
@@ -591,7 +614,12 @@ fn collect() -> Option<Summary> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn collect() -> Option<Summary> {
+    crate::linux::collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn collect() -> Option<Summary> {
     None
 }
@@ -671,8 +699,8 @@ fn monitor_id(instance: &str) -> Option<String> {
 }
 
 /// EDID 用厘米记录可视区域宽高，换算成对角线英寸。
-#[cfg(any(windows, test))]
-fn monitor_inch(width_cm: Option<u32>, height_cm: Option<u32>) -> Option<f32> {
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) fn monitor_inch(width_cm: Option<u32>, height_cm: Option<u32>) -> Option<f32> {
     let (width, height) = (width_cm? as f32, height_cm? as f32);
     if width <= 0.0 || height <= 0.0 {
         return None;
@@ -718,8 +746,8 @@ fn ole_date(days: f64) -> Option<String> {
 }
 
 /// SMBIOS 内存类型码。
-#[cfg(any(windows, test))]
-fn memory_generation(code: u32) -> Option<&'static str> {
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) fn memory_generation(code: u32) -> Option<&'static str> {
     Some(match code {
         20 => "DDR",
         21 | 22 => "DDR2",
@@ -736,8 +764,8 @@ fn memory_generation(code: u32) -> Option<&'static str> {
 }
 
 /// 过滤固件常见的占位符，例如 `Not Applicable`、`Default string`。
-#[cfg(any(windows, test))]
-fn value(text: Option<String>) -> Option<String> {
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) fn value(text: Option<String>) -> Option<String> {
     const PLACEHOLDERS: [&str; 9] = [
         "None",
         "Not Applicable",
@@ -751,7 +779,11 @@ fn value(text: Option<String>) -> Option<String> {
     ];
     let text = text?;
     let text = text.trim();
-    if text.is_empty() || PLACEHOLDERS.iter().any(|item| item.eq_ignore_ascii_case(text)) {
+    if text.is_empty()
+        || PLACEHOLDERS
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(text))
+    {
         None
     } else {
         Some(text.to_string())

@@ -161,6 +161,13 @@ pub struct HwApp {
     /// 整机明细是否仍在后台采集中。
     pub summary_loading: bool,
     summary_rx: Option<std::sync::mpsc::Receiver<crate::summary::Summary>>,
+    /// 内存条授权：polkit 对话框在后台线程里跑，结果通过通道送回。
+    pub memory_elevating: bool,
+    memory_rx: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
+    /// 最近一次授权失败的原因，显示在内存插槽卡片里。
+    pub memory_error: Option<String>,
+    /// 重新读取成功后的提示，界面弹一次 toast 后清空。
+    pub memory_notice: Option<String>,
     /// 点了「导出」后待写入文件的文本，等保存对话框返回路径。
     pub pending_export: Option<String>,
 
@@ -248,6 +255,10 @@ impl HwApp {
             summary: None,
             summary_loading,
             summary_rx,
+            memory_elevating: false,
+            memory_rx: None,
+            memory_error: None,
+            memory_notice: None,
             pending_export: None,
             cpu_history,
             mem_history,
@@ -303,6 +314,56 @@ impl HwApp {
         save_mode(mode);
     }
 
+    /// 申请读取 SMBIOS 表的权限，或重新读取一次。
+    ///
+    /// 两种情况共用：没有数据时是「授权读取」，已有数据时是「重新读取」——
+    /// 每次都真去读固件、覆盖旧缓存，所以换过内存条后点一下就能刷新。
+    /// 授权框会阻塞到用户操作完，因此放到后台线程；结果到了再重新采集一次明细。
+    /// 用户取消不算错误，旧数据保持不动。
+    pub fn request_memory_permission(&mut self) {
+        if self.memory_elevating {
+            return;
+        }
+        self.memory_elevating = true;
+        self.memory_error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.memory_rx = Some(rx);
+        std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            let result = crate::linux::request_smbios();
+            #[cfg(not(target_os = "linux"))]
+            let result: Result<Vec<u8>, String> = Err("当前平台无需授权".to_string());
+            let _ = tx.send(result);
+        });
+    }
+
+    /// 取回授权结果：成功后重新采一次整机明细，内存条随之出现。
+    fn poll_memory_permission(&mut self) {
+        let Some(rx) = self.memory_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(_)) => {
+                self.memory_elevating = false;
+                self.memory_error = None;
+                self.memory_notice = Some("内存条信息已重新读取".to_string());
+                self.summary_rx = crate::summary::spawn();
+                self.summary_loading = self.summary_rx.is_some();
+            }
+            Ok(Err(message)) => {
+                self.memory_elevating = false;
+                self.memory_error = Some(message);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.memory_rx = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.memory_elevating = false;
+                self.memory_error = Some("授权进程异常退出".to_string());
+            }
+        }
+    }
+
     /// 后台采集完成后取回结果；通道断开说明采集失败，不再等待。
     fn poll_summary(&mut self) {
         let Some(rx) = self.summary_rx.take() else {
@@ -326,7 +387,8 @@ impl HwApp {
         }
     }
 
-    fn refresh(&mut self, now: Instant) {        let dt = now
+    fn refresh(&mut self, now: Instant) {
+        let dt = now
             .duration_since(self.last_tick)
             .as_secs_f64()
             .clamp(0.2, 60.0);
@@ -460,11 +522,7 @@ impl HwApp {
     }
 
     pub fn frequency_mhz(&self) -> u64 {
-        self.sys
-            .cpus()
-            .first()
-            .map(|c| c.frequency())
-            .unwrap_or(0)
+        self.sys.cpus().first().map(|c| c.frequency()).unwrap_or(0)
     }
 }
 
@@ -472,6 +530,7 @@ impl App for HwApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.start_ticker(ui);
         self.poll_summary();
+        self.poll_memory_permission();
 
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
         // 基本信息模式只看静态数据，不必周期采样。

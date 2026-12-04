@@ -7,6 +7,7 @@
 pub struct DmiInfo {
     pub system_vendor: Option<String>,
     pub product_name: Option<String>,
+    pub product_version: Option<String>,
     pub product_family: Option<String>,
     pub board_vendor: Option<String>,
     pub board_name: Option<String>,
@@ -21,6 +22,7 @@ impl DmiInfo {
     fn is_empty(&self) -> bool {
         self.system_vendor.is_none()
             && self.product_name.is_none()
+            && self.product_version.is_none()
             && self.product_family.is_none()
             && self.board_vendor.is_none()
             && self.board_name.is_none()
@@ -36,6 +38,7 @@ pub fn read() -> Option<DmiInfo> {
     let info = DmiInfo {
         system_vendor: field("sys_vendor"),
         product_name: field("product_name"),
+        product_version: field("product_version"),
         product_family: field("product_family"),
         board_vendor: field("board_vendor"),
         board_name: field("board_name"),
@@ -44,11 +47,7 @@ pub fn read() -> Option<DmiInfo> {
         bios_version: field("bios_version"),
         bios_date: field("bios_date"),
     };
-    if info.is_empty() {
-        None
-    } else {
-        Some(info)
-    }
+    if info.is_empty() { None } else { Some(info) }
 }
 
 #[cfg(not(target_os = "linux"))]

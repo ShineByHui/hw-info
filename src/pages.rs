@@ -4,11 +4,13 @@ use cpui::{Align, Color, FileDialog, IconName, Sizing, Style, Theme, Ui};
 
 use crate::app::{HwApp, Tab, ViewMode};
 use crate::format::{
-    disk_kind, fmt_bytes, fmt_freq, fmt_percent, fmt_rate, fmt_uint, fmt_uptime, fmt_unix_utc,
+    disk_kind, fmt_bytes, fmt_freq, fmt_percent, fmt_rate, fmt_uint, fmt_unix_utc, fmt_uptime,
     load_color,
 };
 use crate::info::BasicInfo;
-use crate::ui_kit::{area_chart, card_title, icon_badge, kv, metric, ring_gauge, stat_tile, usage_bar};
+use crate::ui_kit::{
+    area_chart, card_title, icon_badge, kv, metric, ring_gauge, stat_tile, usage_bar,
+};
 
 /// 可选的刷新间隔。
 static INTERVALS: [(u32, &str); 3] = [(1, "1 秒"), (2, "2 秒"), (5, "5 秒")];
@@ -86,12 +88,14 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 ViewMode::Basic => {
                     ui.sidebar_label("静态信息");
                     let tab = Tab::Basic;
-                    ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+                    ui.sidebar_item(&mut app.tab, tab, tab.title())
+                        .icon(tab.icon());
                 }
                 ViewMode::Monitor => {
                     ui.sidebar_label("实时监控");
                     for tab in Tab::MONITOR {
-                        ui.sidebar_item(&mut app.tab, tab, tab.title()).icon(tab.icon());
+                        ui.sidebar_item(&mut app.tab, tab, tab.title())
+                            .icon(tab.icon());
                     }
                 }
             }
@@ -111,7 +115,7 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             });
                             ui.text("仅基本信息").text_sm().font_medium();
                         });
-                        ui.text("静态数据 · v0.1.10")
+                        ui.text(format!("静态数据 · v{}", env!("CARGO_PKG_VERSION")))
                             .text_sm()
                             .text_color(t.muted_foreground);
                     }
@@ -121,13 +125,21 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             let _ = ui.canvas(8.0, 8.0).paint(move |p| {
                                 p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, color);
                             });
-                            ui.text(if app.paused { "已暂停" } else { "自动刷新中" })
-                                .text_sm()
-                                .font_medium();
-                        });
-                        ui.text(format!("每 {} 秒更新 · v0.1.10", app.interval))
+                            ui.text(if app.paused {
+                                "已暂停"
+                            } else {
+                                "自动刷新中"
+                            })
                             .text_sm()
-                            .text_color(t.muted_foreground);
+                            .font_medium();
+                        });
+                        ui.text(format!(
+                            "每 {} 秒更新 · v{}",
+                            app.interval,
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .text_sm()
+                        .text_color(t.muted_foreground);
                     }
                 });
         });
@@ -201,13 +213,12 @@ fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                     }
                     let _ = ui.select(&mut app.interval, &INTERVALS).small().w(92);
                     let pause_label = if app.paused { "继续" } else { "暂停" };
-                    let pause_icon = if app.paused { IconName::Play } else { IconName::Pause };
-                    if ui
-                        .button(pause_label)
-                        .icon(pause_icon)
-                        .small()
-                        .clicked()
-                    {
+                    let pause_icon = if app.paused {
+                        IconName::Play
+                    } else {
+                        IconName::Pause
+                    };
+                    if ui.button(pause_label).icon(pause_icon).small().clicked() {
                         app.paused = !app.paused;
                     }
                     if ui
@@ -270,7 +281,11 @@ fn overview(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
             t.success,
             "内存",
             fmt_percent(mem),
-            format!("已用 {} / {}", fmt_bytes(app.mem_used()), fmt_bytes(app.mem_total())),
+            format!(
+                "已用 {} / {}",
+                fmt_bytes(app.mem_used()),
+                fmt_bytes(app.mem_total())
+            ),
             Some(mem),
         );
         stat_tile(
@@ -327,7 +342,14 @@ fn overview(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
         ui.card().w(332).children(|ui| {
             card_title(ui, t, IconName::Layers, t.success, "内存使用", "实时");
             ui.row().w_fill().justify_center().children(|ui| {
-                ring_gauge(ui, mem, load_color(t, mem), 168.0, fmt_percent(mem), "已使用".to_string());
+                ring_gauge(
+                    ui,
+                    mem,
+                    load_color(t, mem),
+                    168.0,
+                    fmt_percent(mem),
+                    "已使用".to_string(),
+                );
             });
             kv(ui, t, "总容量", fmt_bytes(app.mem_total()));
             kv(ui, t, "已使用", fmt_bytes(app.mem_used()));
@@ -364,8 +386,16 @@ fn overview(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
 
 // ---------------------------------------------------------------- 基本信息
 
+/// 内存条明细缺失时的说明；Linux 上的具体原因由下方的授权按钮一行讲清楚。
+const MEMORY_EMPTY_HINT: &str = "未读取到内存条明细，仅显示总容量";
+
 fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
     let info = BasicInfo::collect(app);
+
+    // 重新读取成功后给一次提示，免得「点了没反应」。
+    if let Some(notice) = app.memory_notice.take() {
+        ui.toast(notice).success();
+    }
 
     // ---- 整机抬头 ----
     ui.card().children(|ui| {
@@ -404,14 +434,14 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
         ui.card().children(|ui| {
             ui.row().items_center().gap(10).children(|ui| {
                 icon_badge(ui, t, IconName::Info, t.accent, 28.0);
-                ui.text("正在通过 WMI 读取整机型号、内存条与显示设备…")
+                ui.text("正在读取整机型号、内存条与显示设备…")
                     .text_sm()
                     .text_color(t.muted_foreground);
             });
         });
     } else if app.summary.is_none() {
         ui.card().children(|ui| {
-            ui.text("当前平台没有可用的 WMI 数据源，型号级信息来自 sysinfo 与 DMI")
+            ui.text("型号级信息暂不可用，已回退到 sysinfo 与 DMI")
                 .text_sm()
                 .text_color(t.muted_foreground);
         });
@@ -441,26 +471,61 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 "内存插槽",
                 &format!("{} 条", info.memory_slots.len()),
             );
-            if info.memory_slots.is_empty() {
-                ui.text("未读取到内存条明细，仅显示总容量")
+            let empty = info.memory_slots.is_empty();
+            if empty {
+                ui.text(MEMORY_EMPTY_HINT)
                     .text_sm()
                     .text_color(t.muted_foreground);
-                return;
-            }
-            for (index, (label, slot)) in info.memory_slots.iter().enumerate() {
-                if index > 0 {
-                    ui.separator();
+            } else {
+                for (index, (label, slot)) in info.memory_slots.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    ui.column().gap(2).children(|ui| {
+                        ui.text(label.clone())
+                            .font_medium()
+                            .text_size(13.0)
+                            .truncate();
+                        ui.text(slot.clone())
+                            .text_sm()
+                            .text_color(t.muted_foreground)
+                            .truncate();
+                    });
                 }
-                ui.column().gap(2).children(|ui| {
-                    ui.text(label.clone())
-                        .font_medium()
-                        .text_size(13.0)
-                        .truncate();
-                    ui.text(slot.clone())
+            }
+
+            // Linux：SMBIOS 表只有 root 读得到，所以按钮既是授权入口，
+            // 也是「换过内存条后重读」的入口（重读会覆盖旧缓存）。
+            #[cfg(target_os = "linux")]
+            {
+                ui.separator();
+                if app.memory_elevating {
+                    ui.text("等待系统授权…")
                         .text_sm()
-                        .text_color(t.muted_foreground)
-                        .truncate();
-                });
+                        .text_color(t.muted_foreground);
+                } else {
+                    let needs_auth = crate::linux::needs_permission();
+                    ui.row().gap(10).items_center().children(|ui| {
+                        let label = if needs_auth {
+                            "授权读取"
+                        } else {
+                            "重新读取"
+                        };
+                        if ui.button(label).small().icon(IconName::Refresh).clicked() {
+                            app.request_memory_permission();
+                        }
+                        ui.text(if needs_auth {
+                            "需要授权读取固件里的内存条信息"
+                        } else {
+                            "硬件变动后点这里刷新"
+                        })
+                        .text_sm()
+                        .text_color(t.muted_foreground);
+                    });
+                }
+                if let Some(error) = &app.memory_error {
+                    ui.text(error.clone()).text_sm().text_color(t.warning);
+                }
             }
         });
 
@@ -509,7 +574,7 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 &format!("{} 台", info.monitors.len()),
             );
             if info.monitors.is_empty() {
-                ui.text("未读取到显示器信息（需要 Windows WMI）")
+                ui.text("未读取到显示器信息（固件未提供 EDID）")
                     .text_sm()
                     .text_color(t.muted_foreground);
                 return;
@@ -540,7 +605,7 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 &format!("{} 个", info.sounds.len()),
             );
             if info.sounds.is_empty() {
-                ui.text("未读取到音频设备（需要 Windows WMI）")
+                ui.text("未读取到音频设备")
                     .text_sm()
                     .text_color(t.muted_foreground);
                 return;
@@ -596,11 +661,9 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                     ui.text(format!("{}%", battery.charge))
                         .text_size(22.0)
                         .font_semibold();
-                    ui.text(battery.state()).text_sm().text_color(if battery.on_ac {
-                        t.success
-                    } else {
-                        t.warning
-                    });
+                    ui.text(battery.state())
+                        .text_sm()
+                        .text_color(if battery.on_ac { t.success } else { t.warning });
                 });
             usage_bar(ui, fraction, load_color(t, fraction), 8.0);
             kv(
@@ -895,7 +958,11 @@ fn hardware_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
             return;
         }
         for row in &nets {
-            let color = if row.up { t.success } else { t.muted_foreground };
+            let color = if row.up {
+                t.success
+            } else {
+                t.muted_foreground
+            };
             device_entry(
                 ui,
                 t,
@@ -904,11 +971,7 @@ fn hardware_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 &row.name,
                 &format!("{} · {}", row.ip, row.mac),
                 &row.state,
-                &format!(
-                    "↓ {}  ↑ {}",
-                    fmt_rate(row.rx_rate),
-                    fmt_rate(row.tx_rate)
-                ),
+                &format!("↓ {}  ↑ {}", fmt_rate(row.rx_rate), fmt_rate(row.tx_rate)),
                 None,
             );
         }
@@ -1024,9 +1087,7 @@ fn cpu_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             ui.text(format!("核心 {}", index + 1))
                                 .text_sm()
                                 .font_medium();
-                            ui.text(format!("{load:.0}%"))
-                                .text_sm()
-                                .text_color(color);
+                            ui.text(format!("{load:.0}%")).text_sm().text_color(color);
                         });
                         usage_bar(ui, fraction, color, 5.0);
                     });
@@ -1161,7 +1222,10 @@ fn storage_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
             t.success,
             "可用空间",
             fmt_bytes(free),
-            format!("已用 {}", fmt_percent(frac(total.saturating_sub(free), total))),
+            format!(
+                "已用 {}",
+                fmt_percent(frac(total.saturating_sub(free), total))
+            ),
             Some(1.0 - frac(free, total)),
         );
     });
@@ -1202,7 +1266,9 @@ fn storage_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             .truncate();
                     });
                     ui.column().items_end().gap(1).children(|ui| {
-                        ui.text(fmt_bytes(row.total)).font_semibold().text_size(13.0);
+                        ui.text(fmt_bytes(row.total))
+                            .font_semibold()
+                            .text_size(13.0);
                         ui.text(format!("可用 {}", fmt_bytes(row.available)))
                             .text_sm()
                             .text_color(t.muted_foreground);
@@ -1324,7 +1390,11 @@ fn network_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
             if index > 0 {
                 ui.separator();
             }
-            let color = if row.up { t.success } else { t.muted_foreground };
+            let color = if row.up {
+                t.success
+            } else {
+                t.muted_foreground
+            };
             ui.row().w_fill().items_center().gap(10).children(|ui| {
                 icon_badge(ui, t, IconName::Wifi, color, 28.0);
                 ui.column().w(Sizing::FILL).gap(1).children(|ui| {
@@ -1338,8 +1408,12 @@ fn network_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                         .truncate();
                 });
                 ui.column().items_end().gap(1).children(|ui| {
-                    ui.text(format!("↓ {}  ↑ {}", fmt_rate(row.rx_rate), fmt_rate(row.tx_rate)))
-                        .text_sm();
+                    ui.text(format!(
+                        "↓ {}  ↑ {}",
+                        fmt_rate(row.rx_rate),
+                        fmt_rate(row.tx_rate)
+                    ))
+                    .text_sm();
                     ui.text(format!(
                         "累计 {} / {}",
                         fmt_bytes(row.rx_total),
@@ -1424,7 +1498,10 @@ fn system_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
             ui.row().w_fill().items_center().gap(10).children(|ui| {
                 icon_badge(ui, t, IconName::Monitor, t.warning, 30.0);
                 ui.column().w(Sizing::FILL).gap(1).children(|ui| {
-                    ui.text(model.clone()).font_medium().text_size(13.0).truncate();
+                    ui.text(model.clone())
+                        .font_medium()
+                        .text_size(13.0)
+                        .truncate();
                     ui.text(vendor.clone())
                         .text_sm()
                         .text_color(t.muted_foreground)
@@ -1503,10 +1580,6 @@ fn frac(used: u64, total: u64) -> f64 {
 /// 频率（MHz）格式化为 GHz。
 /// 取两条历史曲线中的最大值，留出余量作为图表上界。
 fn chart_max(a: &std::collections::VecDeque<f32>, b: &std::collections::VecDeque<f32>) -> f32 {
-    let peak = a
-        .iter()
-        .chain(b.iter())
-        .copied()
-        .fold(0.0f32, f32::max);
+    let peak = a.iter().chain(b.iter()).copied().fold(0.0f32, f32::max);
     (peak * 1.2).max(1024.0)
 }

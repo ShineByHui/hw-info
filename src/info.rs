@@ -6,9 +6,7 @@
 use cpui::IconName;
 
 use crate::app::HwApp;
-use crate::format::{
-    disk_kind, fmt_bytes, fmt_capacity_decimal, fmt_link_speed, fmt_freq,
-};
+use crate::format::{disk_kind, fmt_bytes, fmt_capacity_decimal, fmt_freq, fmt_link_speed};
 use crate::summary;
 
 /// 基本硬件表里的一行。
@@ -86,14 +84,17 @@ impl BasicInfo {
         let machine = hardware
             .map(|summary| summary.machine())
             .unwrap_or_else(|| app.info.host.clone());
-        let chassis = hardware.map(|summary| summary.chassis_label()).unwrap_or("计算机");
+        let chassis = hardware
+            .map(|summary| summary.chassis_label())
+            .unwrap_or("计算机");
         let os_name = hardware
             .and_then(|summary| summary.os_label())
             .unwrap_or_else(|| format!("{} {}", app.info.long_os, app.info.arch));
         let os_build = hardware.and_then(|summary| summary.os_build_detail());
         let mut subtitle = format!("{chassis} · {os_name}");
         if let Some(build) = &os_build {
-            subtitle.push_str(&format!(" · 版本号 {build}"));
+            // Windows 是构建号，Linux 是内核版本（自带「内核」前缀）。
+            subtitle.push_str(&format!(" · {build}"));
         }
 
         // 处理器型号、核心数与频率 sysinfo 已有，不必再走一次 WMI 查询。
@@ -119,14 +120,18 @@ impl BasicInfo {
             })
             .unwrap_or_else(|| "—".to_string());
         let bios = hardware
-            .and_then(|summary| match (&summary.bios_version, &summary.bios_date) {
-                (Some(version), Some(date)) => Some(format!("BIOS {version} · {date}")),
-                (Some(version), None) => Some(format!("BIOS {version}")),
-                _ => None,
-            })
+            .and_then(
+                |summary| match (&summary.bios_version, &summary.bios_date) {
+                    (Some(version), Some(date)) => Some(format!("BIOS {version} · {date}")),
+                    (Some(version), None) => Some(format!("BIOS {version}")),
+                    _ => None,
+                },
+            )
             .unwrap_or_default();
 
-        let modules = hardware.map(|summary| summary.memory.as_slice()).unwrap_or(&[]);
+        let modules = hardware
+            .map(|summary| summary.memory.as_slice())
+            .unwrap_or(&[]);
         // 内存条容量之和比 sysinfo 的可用总量更接近标称值（后者扣除了保留内存）。
         let module_total: u64 = modules.iter().filter_map(|module| module.size).sum();
         let memory_total = if module_total > 0 {
@@ -154,7 +159,7 @@ impl BasicInfo {
                     disk.bytes
                         .map(fmt_capacity_decimal)
                         .unwrap_or_else(|| "—".to_string()),
-                    primary_disk_kind(app)
+                    disk_kind_label(app, disk)
                 ),
             ),
             None => match app.disks().first() {
@@ -192,6 +197,7 @@ impl BasicInfo {
         let display = hardware.and_then(|summary| summary.display());
         let monitor_name = monitor
             .map(|monitor| monitor.label())
+            .or_else(|| display.as_ref().map(|display| display.resolution.clone()))
             .unwrap_or_else(|| "—".to_string());
         let monitor_detail = {
             let mut parts: Vec<String> = Vec::new();
@@ -234,9 +240,12 @@ impl BasicInfo {
         let sound_name = sound
             .map(|sound| sound.label())
             .unwrap_or_else(|| "—".to_string());
+        // 名称里已经带了厂商（如「瑞昱 ALC256」）就不再重复显示。
         let sound_detail = sound
-            .and_then(|sound| sound.vendor.as_deref())
-            .map(summary::vendor_cn)
+            .and_then(|sound| {
+                let vendor = summary::vendor_cn(sound.vendor.as_deref()?);
+                (!vendor.is_empty() && !sound.label().contains(&vendor)).then_some(vendor)
+            })
             .unwrap_or_default();
 
         let battery = hardware
@@ -339,6 +348,9 @@ impl BasicInfo {
                     let mut parts: Vec<String> = Vec::new();
                     if let Some(bytes) = disk.bytes {
                         parts.push(fmt_capacity_decimal(bytes));
+                    }
+                    if let Some(kind) = &disk.kind {
+                        parts.push(kind.clone());
                     }
                     // NVMe 在 WMI 里同样报 SCSI，只有移动硬盘等接口才值得展示。
                     if let Some(interface) = &disk.interface {
@@ -556,7 +568,11 @@ impl BasicInfo {
         if let Some(battery) = &self.battery {
             text.push('\n');
             text.push_str("【电池】\n");
-            text.push_str(&format!("剩余电量：{}%（{}）\n", battery.charge, battery.state()));
+            text.push_str(&format!(
+                "剩余电量：{}%（{}）\n",
+                battery.charge,
+                battery.state()
+            ));
             if let Some(full) = &battery.full {
                 text.push_str(&format!("满充容量：{full}\n"));
             }
@@ -628,7 +644,11 @@ fn firmware_rows(app: &HwApp) -> Vec<(&'static str, String)> {
 }
 
 fn gpu_info(app: &HwApp) -> Option<GpuInfo> {
-    if let Some(gpu) = app.summary.as_ref().and_then(|summary| summary.primary_gpu()) {
+    if let Some(gpu) = app
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.primary_gpu())
+    {
         return Some(GpuInfo {
             name: summary::clean(&gpu.name),
             // WMI 的 AdapterRAM 是 32 位字段，缺失时用 sysinfo 的读数补齐。
@@ -664,8 +684,18 @@ fn sysinfo_vram(app: &HwApp, name: &str) -> Option<u64> {
                 })
                 .unwrap_or(false)
         })
-        .or_else(|| gpus.iter().max_by_key(|gpu| gpu.total_memory().unwrap_or(0)))
+        .or_else(|| {
+            gpus.iter()
+                .max_by_key(|gpu| gpu.total_memory().unwrap_or(0))
+        })
         .and_then(|gpu| gpu.total_memory())
+}
+
+/// 磁盘的介质类型：平台采集到了就用它，否则退回 sysinfo 的判断。
+fn disk_kind_label(app: &HwApp, disk: &summary::DiskDevice) -> String {
+    disk.kind
+        .clone()
+        .unwrap_or_else(|| primary_disk_kind(app).to_string())
 }
 
 /// 系统盘的介质类型，取 sysinfo 对首个分区的判断。
@@ -695,6 +725,9 @@ fn join(value: &str, detail: &str) -> String {
 }
 
 /// 导出与复制时的时间戳，用本机时区。
+///
+/// Windows 走 `GetLocalTime`，其余 Unix 走 `localtime_r`：之前这里是直接
+/// 按 UTC 输出，导出的文件时间比本地时间差好几个小时。
 fn now_text() -> String {
     #[cfg(windows)]
     {
@@ -705,7 +738,27 @@ fn now_text() -> String {
             time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute
         );
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as libc::time_t)
+            .unwrap_or(0);
+        // SAFETY: localtime_r 只写入调用方提供的 tm，线程安全。
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
+            return String::new();
+        }
+        return format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            local.tm_year + 1900,
+            local.tm_mon + 1,
+            local.tm_mday,
+            local.tm_hour,
+            local.tm_min
+        );
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -721,7 +774,10 @@ mod tests {
 
     #[test]
     fn joins_value_and_detail() {
-        assert_eq!(join("七彩虹 P16 23", "BIOS 1.07"), "七彩虹 P16 23（BIOS 1.07）");
+        assert_eq!(
+            join("七彩虹 P16 23", "BIOS 1.07"),
+            "七彩虹 P16 23（BIOS 1.07）"
+        );
         assert_eq!(join("Intel i7-13620H", ""), "Intel i7-13620H");
         assert_eq!(join("", "只有补充"), "只有补充");
         assert_eq!(join("", ""), "—");

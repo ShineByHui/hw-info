@@ -62,15 +62,39 @@ cargo build --release
 
 ## 跨平台程度
 
-三个平台的编译目标是通的（本项目在 Windows 上交叉 `cargo check` 过 `x86_64-unknown-linux-gnu` 与 `x86_64-apple-darwin`），但**型号级明细目前只有 Windows 完整**：
+三个平台的编译目标是通的（本项目在 Windows 上交叉 `cargo check` 过 `x86_64-unknown-linux-gnu` 与 `x86_64-apple-darwin`）。型号级明细在 Windows 与 Linux 上都有，数据源不同：
 
 | 数据 | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | 处理器 / 内存总量 / 磁盘容量 / 网卡 | sysinfo | sysinfo | sysinfo |
 | 整机型号、主板、BIOS | WMI | `/sys/class/dmi/id` | — |
-| 内存条、硬盘型号、显卡显存、显示器、声卡、电池 | WMI + 注册表 | — | — |
+| 硬盘型号与介质类型 | `Win32_DiskDrive` | `/sys/block` | — |
+| 显卡型号、分辨率、显存 | WMI + 注册表 | `/sys/class/drm` + `pci.ids`，NVIDIA 走 `nvidia-smi` | — |
+| 显示器面板、尺寸 | `WmiMonitorID` | 连接器 EDID | — |
+| 声卡 | `Win32_SoundDevice` | `/proc/asound` | — |
+| 电池容量、损耗、循环次数 | WMI | `/sys/class/power_supply` | — |
+| 内存条 | `Win32_PhysicalMemory` | SMBIOS 表（首次点击授权，之后读缓存） | — |
+| 操作系统版本 | WMI + 注册表 | `/etc/os-release` + 内核版本 | — |
 
-非 Windows 平台缺少的字段在「基本信息」页显示为「—」，不会编造数据。界面形态选择按平台存放在 `%APPDATA%\hw-info`、`~/Library/Application Support/hw-info` 或 `$XDG_CONFIG_HOME/hw-info`。
+Linux 上所有数据都来自内核暴露的标准接口，不调用 `dmidecode`、`lspci` 这类需要另装、参数又随版本变化的工具，换发行版、进容器或虚拟机都不会成片失效；读不到的字段显示为「—」，不编造数据。两处例外：内存条要读只有 root 能打开的 SMBIOS 表（下面的「内存条授权」一节）；当前刷新率 DRM 没有暴露（`/sys/class/drm` 只有模式列表），因此 Linux 上刷新率显示为「—」，而不是拿 EDID 的首选时序去猜。界面形态选择按平台存放在 `%APPDATA%\hw-info`、`~/Library/Application Support/hw-info` 或 `$XDG_CONFIG_HOME/hw-info`。
+
+### 内存条授权（Linux）
+
+SMBIOS 结构表 `/sys/firmware/dmi/tables/DMI` 由内核固定成 `0400 root`，普通用户读不到，所以内存插槽默认只有总容量。进入「基本信息」可以看到卡片里有一个**授权读取内存条**按钮：
+
+1. 点击后由桌面自带的 polkit 认证代理弹出系统密码框；
+2. 应用通过 `pkexec` 重新执行自己，子进程只做一件事——把表写到 stdout（`hw-info --dump-dmi`），写完即退出；
+3. 主进程把结果缓存到 `$XDG_CACHE_HOME/hw-info/smbios-dmi.bin`（`0600`，因为表里含主板序列号），随后刷新界面。之后启动直接读缓存，不再弹窗；
+4. 取消授权不算错误，卡片保持原样（旧数据不受影响）；失败时按钮下方会显示原因；
+5. 卡片底部常驻一个**重新读取**按钮：换过内存条、改过 BIOS 之后点它，会重新授权、重新读固件并覆盖旧缓存——不需要手动找缓存文件删。
+
+主进程始终以普通用户身份运行，提权只发生在那个临时的只读子进程里，也没有常驻的 setuid 程序。缓存只用于省掉每次启动的密码框，内容随时可以被「重新读取」覆盖。
+
+没有 polkit 的环境（纯 tty、精简桌面）会提示手动执行一次：
+
+```bash
+sudo /path/to/hw-info --dump-dmi > ~/.cache/hw-info/smbios-dmi.bin
+```
 
 ## 打包
 
@@ -91,7 +115,7 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
 
 ```bash
-sudo tar -xzf hw-info-0.1.10-linux-x86_64.tar.gz -C / --strip-components=1
+sudo tar -xzf hw-info-<版本>-linux-x86_64.tar.gz -C / --strip-components=1
 ```
 
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
@@ -114,6 +138,8 @@ exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `asse
 硬件数据由 [`sysinfo`](https://crates.io/crates/sysinfo) 0.40 采集，窗口与界面由 [`cpui`](https://crates.io/crates/cpui) 0.1.3 渲染。
 
 整机型号、内存条厂商与频率、硬盘型号、独显显存、显示器面板、声卡与电池这些 sysinfo 覆盖不到的细节，在 Windows 上通过 WMI 读取：`src/wmi.rs` 直接用 COM 接口（`ISWbemLocator` → `ISWbemServices`）执行 WQL，覆盖 `Win32_ComputerSystem`、`Win32_PhysicalMemory`、`Win32_DiskDrive`、`Win32_VideoController`、`WmiMonitorID` 等类；系统补丁号与显卡显存另从注册表读取。全部查询在本进程内完成，不启动 PowerShell 等子进程，也没有临时脚本落盘。查询在后台线程执行，界面不会因此卡住，取不到时对应条目退回 sysinfo 数据。
+
+在 Linux 上同样不走外部命令：`src/linux.rs` 直接读 `/sys/block`（硬盘型号、容量、NVMe/固态标识与根分区所在的整盘）、`/sys/class/drm`（显卡、连接器、EDID 里的面板型号与尺寸）、`/proc/asound`（声卡与 codec 型号）、`/sys/class/power_supply`（电池能量、设计容量、循环次数）、`/etc/os-release`（发行版名称）。显卡型号先问 NVIDIA 驱动的 `/proc/driver/nvidia`，再查 `pci.ids`，两者都没有时退回驱动名；内存条要解析 `/sys/firmware/dmi/tables/DMI` 里的 SMBIOS 结构，这张表只有 root 能读，普通用户运行时该卡片只显示总容量。
 
 主板、整机与 BIOS 型号在 Linux 下读取 `/sys/class/dmi/id/`，Windows 下同样来自 WMI。
 
@@ -140,8 +166,9 @@ src/
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
 ├── icon.rs      # 应用图标像素算法（窗口图标与 .ico 共用）
 ├── info.rs      # 「基本信息」页的数据模型（渲染、复制、导出共用）
-├── summary.rs   # 整机明细（调用 WMI 组装数据，后台采集）
+├── summary.rs   # 整机明细的公共模型与平台分发（后台采集）
 ├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
+├── linux.rs     # sysfs/procfs 采集：磁盘、显卡、EDID、声卡、电池（仅 Linux）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
 └── format.rs    # 字节/速率/时长/日期/百分比等格式化
 ```
@@ -162,4 +189,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.11
+v0.1.15
