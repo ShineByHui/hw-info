@@ -69,6 +69,29 @@ cargo build --release
 
 非 Windows 平台缺少的字段在「基本信息」页显示为「—」，不会编造数据。界面形态选择按平台存放在 `%APPDATA%\hw-info`、`~/Library/Application Support/hw-info` 或 `$XDG_CONFIG_HOME/hw-info`。
 
+## 打包
+
+```bash
+./scripts/bundle.sh                 # 当前平台的 release 包
+PROFILE=debug ./scripts/bundle.sh   # debug 包
+```
+
+| 平台 | 脚本 | 产物 |
+| --- | --- | --- |
+| Windows | `scripts/bundle-windows.ps1`（在 PowerShell 中执行） | `dist/hw-info-<版本>-windows-<架构>/` 与同名 `.zip` |
+| Linux | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop`）与同名 `.tar.gz` |
+| macOS | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` / `MAKE_DMG=1` 另行输出 zip / dmg |
+
+Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
+
+```bash
+sudo tar -xzf hw-info-0.1.7-linux-x86_64.tar.gz -C / --strip-components=1
+```
+
+macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
+
+还没有做 Windows 安装器（Inno Setup）与 `.deb`：前者需要给 exe 嵌入 `.ico` 图标资源（当前窗口图标是运行时绘制的），后者需要维护者信息与许可证文件。需要的话再加。
+
 ## 操作
 
 - 左上角「基本信息 / 实时监控」切换界面形态；基本信息模式只显示一页，监控模式显示概览与六个分类页。
@@ -126,4 +149,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.6
+v0.1.7
