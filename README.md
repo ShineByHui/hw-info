@@ -78,19 +78,24 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 
 | 平台 | 脚本 | 产物 |
 | --- | --- | --- |
-| Windows | `scripts/bundle-windows.ps1`（在 PowerShell 中执行） | `dist/hw-info-<版本>-windows-<架构>/` 与同名 `.zip` |
+| Windows（免安装） | `scripts/bundle-windows.ps1`（在 PowerShell 中执行） | `dist/hw-info-<版本>-windows-<架构>/` 与同名 `.zip` |
+| Windows（安装程序） | `scripts/bundle-windows-installer.ps1` | `dist/hw-info-<版本>-win64.exe` |
 | Linux | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop`）与同名 `.tar.gz` |
 | macOS | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` / `MAKE_DMG=1` 另行输出 zip / dmg |
+
+安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认按用户安装到 `%LOCALAPPDATA%\Programs\hw-info`，可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
 
 Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
 
 ```bash
-sudo tar -xzf hw-info-0.1.7-linux-x86_64.tar.gz -C / --strip-components=1
+sudo tar -xzf hw-info-0.1.8-linux-x86_64.tar.gz -C / --strip-components=1
 ```
 
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
 
-还没有做 Windows 安装器（Inno Setup）与 `.deb`：前者需要给 exe 嵌入 `.ico` 图标资源（当前窗口图标是运行时绘制的），后者需要维护者信息与许可证文件。需要的话再加。
+exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `assets/app.rc` 得到：图标来自 `src/icon.rs` 的像素算法（`cargo test -- --ignored` 可重新生成 `assets/icon.ico`），版本号跟随 `Cargo.toml`。找不到 `rc.exe` 时只丢图标，不影响构建。
+
+还没有做 `.deb`：需要维护者信息与许可证文件，需要的话再加。
 
 ## 操作
 
@@ -121,11 +126,16 @@ macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Devel
 ## 项目结构
 
 ```
+build.rs        # 把 assets/app.rc（图标 + 版本信息）编译成 Windows 资源
+assets/
+├── app.rc      # Windows 资源脚本
+└── icon.ico    # 由 src/icon.rs 生成，供 exe 与安装包使用
 src/
 ├── main.rs      # 入口：窗口选项、主题、应用图标
 ├── app.rs       # 应用状态、数据采集、刷新节奏、页面路由
 ├── pages.rs     # 侧边栏、顶部工具栏与八个页面
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
+├── icon.rs      # 应用图标像素算法（窗口图标与 .ico 共用）
 ├── info.rs      # 「基本信息」页的数据模型（渲染、复制、导出共用）
 ├── summary.rs   # 整机明细（调用 WMI 组装数据，后台采集）
 ├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
@@ -149,4 +159,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.7
+v0.1.8

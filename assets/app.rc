@@ -1,0 +1,39 @@
+// Windows 资源脚本：应用图标与版本信息。
+//
+// 由 build.rs 调用 rc.exe 编译后链接进 exe；版本号来自自动生成的
+// app_version.h（内容取自 Cargo.toml），所以这里不写死数字。
+
+// 文件本身是 UTF-8，声明代码页后 rc.exe 才会正确读取中文。
+#pragma code_page(65001)
+
+#include "app_version.h"
+
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VER_MAJOR, APP_VER_MINOR, APP_VER_PATCH, 0
+PRODUCTVERSION APP_VER_MAJOR, APP_VER_MINOR, APP_VER_PATCH, 0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "hw-info"
+            VALUE "FileDescription", "系统硬件信息"
+            VALUE "FileVersion", APP_VER_STRING
+            VALUE "InternalName", "hw-info"
+            VALUE "OriginalFilename", "hw-info.exe"
+            VALUE "ProductName", "系统硬件信息"
+            VALUE "ProductVersion", APP_VER_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
