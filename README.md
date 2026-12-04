@@ -53,7 +53,7 @@ cargo build --release
 
 ### 运行环境
 
-- **Linux**：需要 fontconfig 与一款中文字体（如 `fonts-noto-cjk`）。程序会把 `FontSet::cjk_language` 设为 `zh-cn` 让字体系统按中文挑选字形，并扫描 `/usr/share/fonts` 等目录把找到的中文字体文件加进回退链；都找不到时启动后弹一次提示，界面文字会显示为方块。X11 / Wayland 均可。
+- **Linux**：需要 fontconfig 与一款中文字体（如 `fonts-noto-cjk`）。CPUI 在 Linux 上通过 fontconfig 的 `sans-serif:lang=zh-cn` 查询挑字体，程序把 `FontSet::cjk_language` 固定为 `zh-cn`，避免系统 locale 是日文/韩文时汉字被挑成别的字形。没装中文字体时中文会显示为方块。X11 / Wayland 均可。
 - **macOS / Windows**：直接使用系统自带字体，无需额外配置。
 - GPU 信息依赖平台支持，取不到时对应卡片会显示提示，不影响其他功能。
 
@@ -91,7 +91,7 @@ cargo build --release
 - **纯 CPU 渲染**：CPUI 将整个界面绘制到位图后呈现，适合无 GPU 加速或远程环境。
 - **低频重绘**：后台线程每秒唤醒一次界面，而不是持续 60 FPS 重绘，空闲时 CPU 占用很低。
 - **自绘图表**：面积曲线、环形仪表、进度条都通过 CPUI 的画布 API（矩形、线段、圆、文本）绘制，不引入额外图形库。
-- **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体；Linux 上额外设置 `FontSet::cjk_language` 并扫描本机中文字体文件，降低"装了字体但字体系统没挑中"的概率。
+- **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体；Linux 上再固定 `FontSet::cjk_language`，保证按简体中文挑字，其余交给 fontconfig。
 - **WMI 不用脚本**：早期版本把 PowerShell 脚本编码后交给 `powershell.exe` 执行，这种「隐藏窗口 + Base64 参数」的形态与恶意软件手法重合，容易被 EDR 拦截。现在改为直接调用 WMI 的 COM 自动化接口（`windows` crate 已随 sysinfo 进入依赖树，未新增包），顺带把采集耗时从 7–10 秒降到约 2 秒。
 - **显存取 64 位值**：WMI 的 `AdapterRAM` 是 32 位字段，8 GB 显存会溢出；DXGI 报的是可用显存（约 7.8 GB）。因此读注册表里驱动声明的 `qwMemorySize`。
 
@@ -104,7 +104,6 @@ src/
 ├── pages.rs     # 侧边栏、顶部工具栏与八个页面
 ├── ui_kit.rs    # 统计卡、进度条、面积图、环形仪表等组件
 ├── info.rs      # 「基本信息」页的数据模型（渲染、复制、导出共用）
-├── fonts.rs     # Linux 中文字体探测（cjk_language + 字体文件回退）
 ├── summary.rs   # 整机明细（调用 WMI 组装数据，后台采集）
 ├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
@@ -127,4 +126,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.5
+v0.1.6

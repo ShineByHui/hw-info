@@ -4,7 +4,6 @@
 
 mod app;
 mod dmi;
-mod fonts;
 mod format;
 mod info;
 mod pages;
@@ -29,18 +28,13 @@ fn main() -> Result<(), cpui::Error> {
         .themes(light, dark)
         .locale(cpui::Locale::zh_cn());
 
-    // Linux 的字体完全取决于系统装了哪些字体：让字体系统按中文挑选字形，
-    // 并把扫描到的中文字体文件作为回退。其他平台自带中文字形，保持默认。
+    // Linux 上由 fontconfig 按语言挑字体，这里固定成简体中文，
+    // 免得系统 locale 是日文/韩文时汉字被挑成别的字形。
     #[cfg(target_os = "linux")]
     {
-        use cpui::{FontSet, FontSpec};
-
-        let mut set = FontSet::default();
-        set.cjk_language = Some("zh-cn".to_string());
-        if let Some(font) = fonts::cjk_font() {
-            set.ui.push(FontSpec::Path(font));
-        }
-        options = options.fonts(set);
+        let mut fonts = cpui::FontSet::default();
+        fonts.cjk_language = Some("zh-cn".to_string());
+        options = options.fonts(fonts);
     }
 
     if let Ok(icon) = window_icon() {

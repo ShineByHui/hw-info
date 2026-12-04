@@ -163,8 +163,6 @@ pub struct HwApp {
     summary_rx: Option<std::sync::mpsc::Receiver<crate::summary::Summary>>,
     /// 点了「导出」后待写入文件的文本，等保存对话框返回路径。
     pub pending_export: Option<String>,
-    /// Linux 上没装中文字体时提示一次。
-    pub font_warning: bool,
 
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
@@ -251,7 +249,6 @@ impl HwApp {
             summary_loading,
             summary_rx,
             pending_export: None,
-            font_warning: crate::fonts::lacks_cjk_font(),
             cpu_history,
             mem_history,
             rx_history: VecDeque::from(vec![0.0f32; HISTORY]),
@@ -475,12 +472,6 @@ impl App for HwApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.start_ticker(ui);
         self.poll_summary();
-
-        if self.font_warning {
-            self.font_warning = false;
-            ui.toast("未检测到中文字体，界面文字可能显示为方块")
-                .warning();
-        }
 
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
         // 基本信息模式只看静态数据，不必周期采样。
