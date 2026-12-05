@@ -1,0 +1,128 @@
+# 打 v* 标签时触发：先校验版本号一致，再让三个系统各出自己的安装包，
+# 最后汇总到一个 GitHub Release 页面上。
+#
+# 用法（版本号按项目约定已改好并提交之后）：
+#   git tag v0.1.22
+#   git push origin v0.1.22
+#
+# 三个打包脚本都要求在本平台运行（bundle-deb.sh 在非 Linux 上直接退出），
+# 所以必须用 matrix 分派到对应系统的机器上，不能在一台机器上串行跑。
+
+name: 发布
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  # 版本号不一致就停在这里，不浪费三个系统的打包时间。
+  # 对齐项目约定：Cargo.toml、Cargo.lock、README「版本」一节三处同步。
+  verify:
+    name: 校验版本号
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 标签与三处版本号必须一致
+        run: |
+          set -eu
+          TAG="${GITHUB_REF_NAME#v}"
+          TOML="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          LOCK="$(awk '/^name = "hw-info"$/{f=1} f && /^version = /{gsub(/"/,""); print $3; exit}' Cargo.lock)"
+          README_VER="$(awk '/^## 版本$/{f=1; next} f && /^v[0-9]/{gsub(/[[:space:]]/,""); print; exit}' README.md)"
+
+          echo "标签        v$TAG"
+          echo "Cargo.toml  $TOML"
+          echo "Cargo.lock  $LOCK"
+          echo "README      $README_VER"
+
+          [ "$TAG" = "$TOML" ] || { echo "::error::标签 v$TAG 与 Cargo.toml 的 $TOML 不一致"; exit 1; }
+          [ "$TAG" = "$LOCK" ] || { echo "::error::Cargo.lock 的 $LOCK 与标签不一致"; exit 1; }
+          [ "v$TAG" = "$README_VER" ] || { echo "::error::README 的 $README_VER 与标签不一致"; exit 1; }
+          echo "三处一致，开始打包"
+
+  build:
+    name: 打包 ${{ matrix.label }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, label: Linux }
+          - { os: windows-latest, label: Windows }
+          - { os: macos-latest, label: macOS }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      # 出单个 exe 安装程序要靠它，镜像里没有。
+      - name: 安装 Inno Setup
+        if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # 脚本自己会 cargo build --release，这里不重复构建。
+      - name: 打包 Linux
+        if: runner.os == 'Linux'
+        run: |
+          ./scripts/bundle-linux.sh   # tar.gz
+          ./scripts/bundle-deb.sh     # deb
+
+      # 默认 ad-hoc 签名（CODESIGN_IDENTITY=-）：能跑、能装，但他人下载后
+      # 首次打开会被 Gatekeeper 拦。要消掉这个提示需要 Developer ID 证书
+      # 与公证，见 README 说明。
+      - name: 打包 macOS
+        if: runner.os == 'macOS'
+        run: ./scripts/bundle-dmg.sh
+
+      - name: 打包 Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/bundle-windows.ps1                    # 免安装目录 + zip
+          ./scripts/bundle-windows-installer.ps1 -SkipBuild  # 单个 exe 安装程序
+
+      - name: 收集产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.zip
+            dist/*-win64.exe
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      # merge-multiple 把三个 job 的产物摊平到同一个目录。
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 列出待发布的文件
+        run: ls -lh artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

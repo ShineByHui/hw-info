@@ -1,0 +1,63 @@
+# 每次推送到 main 或开 PR 时，在三个系统上各编译一遍。
+# 只做验证，不产出安装包；发版打标签走 release.yml。
+#
+# 为什么要三个系统都编：代码里 cfg(target_os) 分支多，Linux 上的改动经常
+# 让 Windows 目标编不过，而这类错误在单机上发现不了。
+
+name: 构建检查
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一条分支连续推送时，取消上一次还没跑完的任务，省时间也省额度。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 一个系统挂了，其余两个照样跑完，一次就能看到所有平台的真实状态。
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, label: Linux }
+          - { os: windows-latest, label: Windows }
+          - { os: macos-latest, label: macOS }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # winit 这条链在 Linux 上要 X11 与 Wayland 的头文件，ubuntu 镜像不预装。
+      # 报错形如 "The system library `x11` required by crate `x11-dl` was not found"。
+      - name: 安装 Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # 缓存依赖的编译结果。没有它每次冷编译十几分钟，有了通常压到几分钟。
+      - uses: Swatinem/rust-cache@v2
+
+      # debug 构建：CI 只关心"能不能编过"，release 的 LTO 太慢，留给发版流程。
+      - name: 编译
+        run: cargo build --all-targets
+
+      # 现有代码还有十几条告警，先只报告不拦截；清零后删掉 continue-on-error
+      # 并把 -- -D warnings 加上，就能拦住新引入的告警。
+      - name: clippy
+        continue-on-error: true
+        run: cargo clippy --all-targets
