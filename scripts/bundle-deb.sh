@@ -6,6 +6,7 @@ umask 022
 #
 # 用法：
 #   ./scripts/bundle-deb.sh
+#   ./scripts/bundle-deb.sh --install               # 打完直接 apt 安装/升级
 #   DEB_VERSION=0.1.16-2 ./scripts/bundle-deb.sh   # 自己指定 Debian 版本号
 #   MAINTAINER="张三 <a@b.c>" ./scripts/bundle-deb.sh
 #   PROFILE=debug ./scripts/bundle-deb.sh          # debug 构建，仅自测
@@ -14,12 +15,25 @@ umask 022
 # 构建只需要 dpkg-deb（dpkg-shlibdeps 用来算依赖），不需要 root；
 # 安装用 sudo apt install ./dist/hw-info_<版本>-1_<架构>.deb。
 #
+# 注意：双击 .deb 不会升级已装版本。桌面环境默认交给「应用中心」，它按包名
+# 判断，看到同名包已安装就不再提供任何动作（不比对版本，也没有「更新」入口）。
+# 升级必须走 apt（它按版本比较，新的就升、相同就跳过），也就是 --install 做的事。
+#
 # 运行需要系统中文字体（如 fonts-noto-cjk），否则界面中文显示为方块，
 # 因此把它放进了 Recommends；内存条授权走 polkit，Debian 12 / Ubuntu 24 起
 # pkexec 是单独的包（更早的发行版在 policykit-1 里），所以两者都列成备选。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+DO_INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --install|-i) DO_INSTALL=1 ;;
+    -h|--help) sed -n '5,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "未知参数：$arg（可用：--install）" >&2; exit 2 ;;
+  esac
+done
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "bundle-deb.sh 需要在 Linux 上运行" >&2
@@ -199,3 +213,15 @@ echo "版本     $DEB_VERSION（$ARCH）"
 echo "体积     $SIZE"
 echo "安装     sudo apt install $OUT"
 echo "卸载     sudo apt remove $PKG"
+
+if [[ "$DO_INSTALL" == 1 ]]; then
+  echo
+  if [[ "$(id -u)" == 0 ]]; then
+    apt-get install -y "$OUT"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo apt-get install -y "$OUT"
+  else
+    echo "没有 sudo，无法自动安装；请手动运行：apt-get install $OUT" >&2
+    exit 1
+  fi
+fi

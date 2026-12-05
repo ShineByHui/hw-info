@@ -122,10 +122,15 @@ sudo tar -xzf hw-info-<版本>-linux-x86_64.tar.gz -C / --strip-components=1
 Debian / Ubuntu 用 `bundle-deb.sh` 直接出安装包，不需要 root 打包，也不需要 `debuild` 那套：
 
 ```bash
-./scripts/bundle-deb.sh
-sudo apt install ./dist/hw-info_<版本>-1_amd64.deb
+./scripts/bundle-deb.sh              # 只打包
+./scripts/bundle-deb.sh --install    # 打包后直接 apt 安装/升级（会要 sudo 密码）
+sudo apt install ./dist/hw-info_<版本>-1_amd64.deb   # 与上一行等价，手动写
 sudo apt remove hw-info              # 卸载
 ```
+
+**升级不要双击 .deb**。Ubuntu 把 `.deb` 的默认打开程序设成了「应用中心」（App Center，本身是个 snap），它对本地包只做「安装」这一件事：按包名查一下，发现 `hw-info` 已经装过，就直接显示为已安装、不再提供任何按钮，也不比较版本——所以双击旧版本覆盖新版本、或双击新版本升级，都不会有任何提示。升级要用 `apt`，它才会做版本比较：新的就升、相同就提示「已经是最新版」、更旧的则拒绝降级。
+
+想要双击就能升降级的图形界面，可以装 GDebi（`sudo apt install gdebi`，右键 .deb → 打开方式 → GDebi，勾上「总是使用」）。`--install` 参数就是给不想敲路径的人准备的，构建完自动执行 `apt-get install`。
 
 包里装的是 `/usr/bin/hw-info`、桌面入口、256×256 图标与文档（README、copyright、changelog），装完即可在应用菜单里找到「系统硬件信息」，也能直接敲 `hw-info`。两个可选覆盖：`DEB_VERSION=0.1.16-2` 改 Debian 版本号（只重打包不改代码时用），`MAINTAINER="名字 <邮箱>"` 改维护者（默认取 `git log -1` 的作者）。
 
