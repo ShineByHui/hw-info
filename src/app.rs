@@ -160,7 +160,7 @@ pub struct HwApp {
     pub info: StaticInfo,
     /// 主板与固件的型号信息（仅部分平台可读取）。
     pub dmi: Option<crate::dmi::DmiInfo>,
-    /// 整机型号级明细（Windows 下由 WMI 提供）。
+    /// 整机型号级明细（Windows 走 WMI，Linux 读 sysfs，macOS 走 system_profiler）。
     pub summary: Option<crate::summary::Summary>,
     /// 整机明细是否仍在后台采集中。
     pub summary_loading: bool,
@@ -332,6 +332,8 @@ impl HwApp {
     /// 每次都真去读固件、覆盖旧缓存，所以换过内存条后点一下就能刷新。
     /// 授权框会阻塞到用户操作完，因此放到后台线程；结果到了再重新采集一次明细。
     /// 用户取消不算错误，旧数据保持不动。
+    /// 只在 Linux 的「内存插槽」卡片里调用；其他平台没有授权入口。
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn request_memory_permission(&mut self) {
         if self.memory_elevating {
             return;

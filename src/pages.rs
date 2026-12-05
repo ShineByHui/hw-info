@@ -7,7 +7,7 @@ use crate::format::{
     disk_kind, fmt_bytes, fmt_freq, fmt_percent, fmt_rate, fmt_uint, fmt_unix_utc, fmt_uptime,
     load_color,
 };
-use crate::info::BasicInfo;
+use crate::info::{BasicInfo, MEMORY_TITLE};
 use crate::ui_kit::{
     area_chart, card_title, icon_badge, kv, metric, ring_gauge, stat_tile, usage_bar,
 };
@@ -387,7 +387,18 @@ fn overview(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
 // ---------------------------------------------------------------- 基本信息
 
 /// 内存条明细缺失时的说明；Linux 上的具体原因由下方的授权按钮一行讲清楚。
-const MEMORY_EMPTY_HINT: &str = "未读取到内存条明细，仅显示总容量";
+const MEMORY_EMPTY_HINT: &str = if cfg!(target_os = "macos") {
+    "未读取到板载内存明细，仅显示总容量"
+} else {
+    "未读取到内存条明细，仅显示总容量"
+};
+
+/// 型号级明细完全取不到时的兜底说明；macOS 没有 DMI，不能提它。
+const SUMMARY_FALLBACK_HINT: &str = if cfg!(target_os = "macos") {
+    "型号级信息暂不可用，已回退到 sysinfo"
+} else {
+    "型号级信息暂不可用，已回退到 sysinfo 与 DMI"
+};
 
 fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
     let info = BasicInfo::collect(app);
@@ -419,12 +430,9 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                         .font_medium()
                         .w_fill()
                         .truncate();
-                    ui.text(match &gpu.memory {
-                        Some(memory) => format!("显存 {memory}"),
-                        None => "显存 —".to_string(),
-                    })
-                    .text_sm()
-                    .text_color(t.muted_foreground);
+                    ui.text(gpu.memory_text())
+                        .text_sm()
+                        .text_color(t.muted_foreground);
                 });
             }
         });
@@ -441,7 +449,7 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
         });
     } else if app.summary.is_none() {
         ui.card().children(|ui| {
-            ui.text("型号级信息暂不可用，已回退到 sysinfo 与 DMI")
+            ui.text(SUMMARY_FALLBACK_HINT)
                 .text_sm()
                 .text_color(t.muted_foreground);
         });
@@ -468,7 +476,7 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 t,
                 IconName::Layers,
                 t.success,
-                "内存插槽",
+                MEMORY_TITLE,
                 &format!("{} 条", info.memory_slots.len()),
             );
             let empty = info.memory_slots.is_empty();

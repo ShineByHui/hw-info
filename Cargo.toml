@@ -17,6 +17,11 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-dl = "2.21"
 
+# 显示器物理尺寸要问 CoreGraphics（Apple Silicon 上读不到 EDID）。这个 crate
+# 已在 winit 的依赖树里，用同一版本不额外增加编译量。
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.23"
+
 # 直接调用 WMI/COM 与注册表，避免启动 PowerShell 脚本（易被杀软标记）。
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

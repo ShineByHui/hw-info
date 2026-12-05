@@ -2,11 +2,12 @@
 //!
 //! 处理器、内存容量、磁盘占用这些数据来自 `sysinfo`，但整机型号、内存条的
 //! 厂商与频率、硬盘型号、独显显存、显示器面板与声卡等信息它并不提供。
-//! 在 Windows 上这些数据在 WMI 里，本模块通过 `crate::wmi` 直接调用 COM 接口
-//! 读取（不使用 PowerShell 子进程），解析成 [`Summary`] 供页面使用。
+//! 这些数据在 Windows 上来自 WMI（`crate::wmi` 直接调 COM 接口，不起
+//! PowerShell 子进程），在 Linux 上来自 sysfs/procfs（`crate::linux`），
+//! 在 macOS 上来自 system_profiler、sysctl 与 ioreg（`crate::macos`）。
+//! 三个平台解析成同一个 [`Summary`] 供页面使用。
 //!
-//! 其他平台没有这套数据源，[`spawn`] 返回 `None`，页面会退回 `sysinfo`
-//! 与 DMI 的信息。
+//! 没有实现的平台 [`spawn`] 返回 `None`，页面会退回 `sysinfo` 与 DMI 的信息。
 
 use std::sync::mpsc::{self, Receiver};
 
@@ -257,9 +258,12 @@ impl Summary {
             .map(clean);
         match (vendor, model) {
             (Some(vendor), Some(model)) => {
-                // 厂商名有时已经包含在型号里，避免重复拼接。
                 let raw = self.system_vendor.as_deref().unwrap_or_default();
-                if model.to_uppercase().contains(&raw.to_uppercase()) {
+                // 厂商名有时已经包含在型号里，避免重复拼接；苹果的型号名
+                // （MacBook Pro）本身自带品牌，也不再加「苹果」。
+                if raw.eq_ignore_ascii_case("APPLE")
+                    || model.to_uppercase().contains(&raw.to_uppercase())
+                {
                     model
                 } else {
                     format!("{vendor} {model}")
@@ -416,11 +420,11 @@ impl Summary {
 
 /// 后台采集整机明细。有平台实现的系统返回结果通道，其余返回 `None`。
 ///
-/// WMI 查询是同步的，全部跑完约 1～2 秒，因此放在后台线程，
-/// 界面先渲染，结果到了再刷新一帧。Linux 上只是读若干 sysfs 文件，
-/// 但同样不必阻塞首帧。
+/// WMI 查询与 system_profiler 都是同步的，全部跑完约 1～2 秒（macOS 合并查询
+/// 实测约 0.3 秒），因此放在后台线程：界面先渲染，结果到了再刷新一帧。
+/// Linux 上只是读若干 sysfs 文件，但同样不必阻塞首帧。
 pub fn spawn() -> Option<Receiver<Summary>> {
-    if !cfg!(any(windows, target_os = "linux")) {
+    if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
         return None;
     }
     let (tx, rx) = mpsc::channel();
@@ -622,7 +626,12 @@ fn collect() -> Option<Summary> {
     crate::linux::collect()
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn collect() -> Option<Summary> {
+    crate::macos::collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn collect() -> Option<Summary> {
     None
 }
@@ -839,6 +848,8 @@ pub fn vendor_cn(vendor: &str) -> String {
     let key = vendor.trim().to_ascii_uppercase();
     let name = match key.as_str() {
         "COLORFUL" | "COLORFUL TECHNOLOGY" => "七彩虹",
+        // APP 是 EDID 里的 PnP 厂商码，苹果显示器用它。
+        "APPLE" | "APPLE INC." | "APP" => "苹果",
         "INTEL" | "INTEL(R) CORPORATION" | "GENUINEINTEL" => "英特尔",
         "REALTEK" | "REALTEK SEMICONDUCTOR" => "瑞昱",
         "CRUCIAL" | "CRUCIAL TECHNOLOGY" => "英睿达",
@@ -946,6 +957,16 @@ mod tests {
         assert!(summary.primary_gpu().unwrap().name.contains("RTX 4060"));
         assert_eq!(summary.machine(), "七彩虹 P16 23");
         assert_eq!(summary.chassis_label(), "笔记本电脑");
+    }
+
+    #[test]
+    fn keeps_apple_model_without_brand_prefix() {
+        let summary = Summary {
+            system_vendor: Some("Apple".to_string()),
+            system_model: Some("MacBook Pro (M2)".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(summary.machine(), "MacBook Pro (M2)");
     }
 
     #[test]

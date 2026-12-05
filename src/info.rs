@@ -9,6 +9,13 @@ use crate::app::HwApp;
 use crate::format::{disk_kind, fmt_bytes, fmt_capacity_decimal, fmt_freq, fmt_link_speed};
 use crate::summary;
 
+/// Mac 的内存焊在主板上，没有插槽可数；其余平台按插槽展示。
+pub const MEMORY_TITLE: &str = if cfg!(target_os = "macos") {
+    "板载内存"
+} else {
+    "内存插槽"
+};
+
 /// 基本硬件表里的一行。
 pub struct SpecRow {
     pub label: &'static str,
@@ -30,6 +37,21 @@ impl GpuInfo {
             "独立显卡"
         } else {
             "集成显卡"
+        }
+    }
+
+    /// 顶部显存标签。Apple Silicon 是统一内存，没有独立显存读数，
+    /// 不能写成「显存 —」，也不把系统内存冒充成显存。
+    pub fn memory_text(&self) -> String {
+        let label = if cfg!(target_os = "macos") {
+            "统一内存"
+        } else {
+            "显存"
+        };
+        match &self.memory {
+            Some(memory) => format!("{label} {memory}"),
+            None if cfg!(target_os = "macos") => label.to_string(),
+            None => format!("{label} —"),
         }
     }
 }
@@ -332,7 +354,7 @@ impl BasicInfo {
                     parts.push(part.clone());
                 }
                 let slot = if parts.is_empty() {
-                    format!("插槽 {}", index + 1)
+                    empty_slot_label(index)
                 } else {
                     parts.join(" · ")
                 };
@@ -524,7 +546,11 @@ impl BasicInfo {
 
         if !self.memory_slots.is_empty() {
             text.push('\n');
-            text.push_str(&format!("【内存插槽】共 {} 条\n", self.memory_slots.len()));
+            text.push_str(&format!(
+                "【{}】共 {} 条\n",
+                MEMORY_TITLE,
+                self.memory_slots.len()
+            ));
             for (label, slot) in &self.memory_slots {
                 text.push_str(&format!("- {label}（{slot}）\n"));
             }
@@ -700,6 +726,17 @@ fn primary_disk_kind(app: &HwApp) -> &'static str {
         .first()
         .map(|disk| disk_kind(&disk.kind()))
         .unwrap_or("磁盘")
+}
+
+/// 内存条缺少插槽与型号时的占位说明。Mac 的内存焊在主板上，
+/// 没有插槽编号，写成「插槽 1」会误导。
+fn empty_slot_label(index: usize) -> String {
+    if cfg!(target_os = "macos") {
+        let _ = index;
+        MEMORY_TITLE.to_string()
+    } else {
+        format!("插槽 {}", index + 1)
+    }
 }
 
 fn fmt_wh(milliwatt_hours: u32) -> String {

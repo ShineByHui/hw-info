@@ -62,21 +62,23 @@ cargo build --release
 
 ## 跨平台程度
 
-三个平台的编译目标是通的（本项目在 Windows 上交叉 `cargo check` 过 `x86_64-unknown-linux-gnu` 与 `x86_64-apple-darwin`）。型号级明细在 Windows 与 Linux 上都有，数据源不同：
+三个平台的编译目标是通的（本项目在 Windows 上交叉 `cargo check` 过 `x86_64-unknown-linux-gnu` 与 `x86_64-apple-darwin`）。型号级明细三个平台都有，数据源不同：
 
 | 数据 | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | 处理器 / 内存总量 / 磁盘容量 / 网卡 | sysinfo | sysinfo | sysinfo |
-| 整机型号、主板、BIOS | WMI | `/sys/class/dmi/id` | — |
-| 硬盘型号与介质类型 | `Win32_DiskDrive` | `/sys/block` | — |
-| 显卡型号、分辨率、显存 | WMI + 注册表 | `/sys/class/drm` + `pci.ids`，NVIDIA 走 `nvidia-smi` | — |
-| 显示器面板、尺寸 | `WmiMonitorID` | 连接器 EDID | — |
-| 声卡 | `Win32_SoundDevice` | `/proc/asound` | — |
-| 电池容量、损耗、循环次数 | WMI | `/sys/class/power_supply` | — |
-| 内存条 | `Win32_PhysicalMemory` | SMBIOS 表（首次点击授权，之后读缓存） | — |
-| 操作系统版本 | WMI + 注册表 | `/etc/os-release` + 内核版本 | — |
+| 整机型号、主板、BIOS | WMI | `/sys/class/dmi/id` | `sysctl` + `SPHardwareDataType` |
+| 硬盘型号与介质类型 | `Win32_DiskDrive` | `/sys/block` | `SPNVMeDataType` / `SPSerialATADataType` |
+| 显卡型号、分辨率、显存 | WMI + 注册表 | `/sys/class/drm` + `pci.ids`，NVIDIA 走 `nvidia-smi` | `SPDisplaysDataType`（统一内存没有独立显存读数） |
+| 显示器面板、尺寸 | `WmiMonitorID` | 连接器 EDID | `SPDisplaysDataType` + CoreGraphics（Apple Silicon 读不到 EDID） |
+| 声卡 | `Win32_SoundDevice` | `/proc/asound` | `SPAudioDataType` |
+| 电池容量、损耗、循环次数 | WMI | `/sys/class/power_supply` | `SPPowerDataType` + `ioreg` |
+| 内存条 | `Win32_PhysicalMemory` | SMBIOS 表（首次点击授权，之后读缓存） | `SPMemoryDataType`（Apple Silicon 为板载单条，无插槽与频率） |
+| 操作系统版本 | WMI + 注册表 | `/etc/os-release` + 内核版本 | `sysctl kern.osproductversion` / `kern.osversion` |
 
 Linux 上所有数据都来自内核暴露的标准接口，不调用 `dmidecode`、`lspci` 这类需要另装、参数又随版本变化的工具，换发行版、进容器或虚拟机都不会成片失效；读不到的字段显示为「—」，不编造数据。两处例外：内存条要读只有 root 能打开的 SMBIOS 表（下面的「内存条授权」一节）；当前刷新率 DRM 没有暴露（`/sys/class/drm` 只有模式列表），因此 Linux 上刷新率显示为「—」，而不是拿 EDID 的首选时序去猜。界面形态选择按平台存放在 `%APPDATA%\hw-info`、`~/Library/Application Support/hw-info` 或 `$XDG_CONFIG_HOME/hw-info`。
+
+macOS 上九类数据合并成一次 `system_profiler -json` 调用（本机实测约 0.3 秒），配合 `sysctl` 与 `ioreg`，同样不依赖任何第三方工具：system_profiler 是系统自带、路径固定，ioreg 只用于补 `system_profiler` 不提供的电池 mWh 容量。Apple Silicon 没有可换内存条、没有独立显存，也读不到 EDID，因此内存条按「板载内存」、显存按「统一内存」处理，屏幕尺寸改由 CoreGraphics 的物理尺寸换算，而不是猜一个值。
 
 ### 内存条授权（Linux）
 
@@ -192,6 +194,7 @@ src/
 ├── summary.rs   # 整机明细的公共模型与平台分发（后台采集）
 ├── wmi.rs       # WMI/COM 与注册表访问封装（仅 Windows）
 ├── linux.rs     # sysfs/procfs 采集：磁盘、显卡、EDID、声卡、电池（仅 Linux）
+├── macos.rs     # system_profiler/sysctl/ioreg 采集：整机、磁盘、显示器、电池（仅 macOS）
 ├── dmi.rs       # 主板与 BIOS 型号（DMI/SMBIOS）
 └── format.rs    # 字节/速率/时长/日期/百分比等格式化
 ```
@@ -204,7 +207,7 @@ src/
 HW_INFO_TAB=1 cargo run   # 0 概览 · 1 基本信息 · 2 全部硬件 · 3 处理器 · 4 内存 · 5 存储 · 6 网络 · 7 系统
 ```
 
-`summary` 模块附带一个可选的集成测试，真实访问一次 WMI，用来确认字段解析在本机可用：
+`summary` 模块附带一个可选的集成测试，真实走一遍当前平台的采集（Windows 访问 WMI，Linux 读 sysfs，macOS 调 system_profiler），用来确认字段解析在本机可用：
 
 ```bash
 cargo test -- --ignored --nocapture

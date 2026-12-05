@@ -9,6 +9,8 @@ mod icon;
 mod info;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod pages;
 mod summary;
 mod ui_kit;
