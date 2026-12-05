@@ -14,5 +14,10 @@ Terminal=false
 Categories=System;Monitor;
 Keywords=hardware;system;info;cpu;memory;disk;network;
 Keywords[zh_CN]=硬件;系统;信息;处理器;内存;硬盘;网络;
-StartupNotify=true
+# 本程序不实现 X11 startup-notification：不读 DESKTOP_STARTUP_ID，不设
+# _NET_STARTUP_ID，也不发 _NET_STARTUP_FINISHED。桌面环境据此认为「应用还没启动
+# 完」，于是一直显示等待光标（转圈），直到超时才罢休——窗口 150ms 就出来了，
+# 光标却还在转。这里老实写 false：窗口立刻就出现，本来也不需要启动动画。
+# 若改成 true，就得在 main.rs 里补上那段握手，否则会重新出现转圈。
+StartupNotify=false
 StartupWMClass=hw-info

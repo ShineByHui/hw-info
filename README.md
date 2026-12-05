@@ -211,4 +211,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.17
+v0.1.18

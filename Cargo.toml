@@ -1,6 +1,6 @@
 [package]
 name = "hw-info"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 description = "系统硬件信息 - 基于 CPUI 的 CPU 渲染桌面工具"
 
