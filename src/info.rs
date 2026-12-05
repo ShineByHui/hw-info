@@ -659,36 +659,32 @@ fn gpu_info(app: &HwApp) -> Option<GpuInfo> {
             discrete: summary::is_discrete(&gpu.name),
         });
     }
-    let gpus = app.gpus.as_ref()?;
-    let gpu = gpus
+    let gpu = app
+        .gpus
         .iter()
-        .max_by_key(|gpu| gpu.total_memory().unwrap_or(0))?;
-    let name = gpu.model().unwrap_or("未知型号").to_string();
+        .max_by_key(|gpu| gpu.total_memory.unwrap_or(0))?;
     Some(GpuInfo {
-        memory: gpu.total_memory().map(fmt_bytes),
-        discrete: summary::is_discrete(&name),
-        name: summary::clean(&name),
+        memory: gpu.total_memory.map(fmt_bytes),
+        discrete: summary::is_discrete(&gpu.model),
+        name: summary::clean(&gpu.model),
     })
 }
 
-/// 按名称在 sysinfo 的显卡列表中找显存，找不到时取显存最大的那块。
+/// 按名称在后台采集的显卡快照里找显存，找不到时取显存最大的那块。
 fn sysinfo_vram(app: &HwApp, name: &str) -> Option<u64> {
-    let gpus = app.gpus.as_ref()?;
     let target = name.to_uppercase();
-    gpus.iter()
+    app.gpus
+        .iter()
         .find(|gpu| {
-            gpu.model()
-                .map(|model| {
-                    let model = model.to_uppercase();
-                    target.contains(&model) || model.contains(&target)
-                })
-                .unwrap_or(false)
+            let model = gpu.model.to_uppercase();
+            target.contains(&model) || model.contains(&target)
         })
         .or_else(|| {
-            gpus.iter()
-                .max_by_key(|gpu| gpu.total_memory().unwrap_or(0))
+            app.gpus
+                .iter()
+                .max_by_key(|gpu| gpu.total_memory.unwrap_or(0))
         })
-        .and_then(|gpu| gpu.total_memory())
+        .and_then(|gpu| gpu.total_memory)
 }
 
 /// 磁盘的介质类型：平台采集到了就用它，否则退回 sysinfo 的判断。

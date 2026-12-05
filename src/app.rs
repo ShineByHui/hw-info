@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use cpui::{App, IconName, Ui};
-use sysinfo::{Disks, Gpus, Networks, System};
+use sysinfo::{CpuRefreshKind, Disks, Gpus, MemoryRefreshKind, Networks, RefreshKind, System};
 
 use crate::pages;
 
@@ -152,7 +152,11 @@ pub struct HwApp {
     pub sys: System,
     pub disks: Option<Disks>,
     pub networks: Option<Networks>,
-    pub gpus: Option<Gpus>,
+    /// 显卡列表由后台线程采集，界面只读快照。
+    pub gpus: Vec<GpuSnapshot>,
+    gpus_rx: Option<std::sync::mpsc::Receiver<Vec<GpuSnapshot>>>,
+    /// CPU 历史是否已用第一个真实值铺满（启动时没为基线等待，见 `new`）。
+    history_seeded: bool,
     pub info: StaticInfo,
     /// 主板与固件的型号信息（仅部分平台可读取）。
     pub dmi: Option<crate::dmi::DmiInfo>,
@@ -187,33 +191,39 @@ pub struct HwApp {
     pub force_refresh: bool,
     pub last_tick: Instant,
     pub last_dt: f64,
-    last_gpu: Instant,
+    last_static: Instant,
     primed: bool,
     ticker_started: bool,
 }
 
 impl HwApp {
     pub fn new() -> Self {
-        // CPU 使用率来自两次采样之差，启动时先取一次基线。
-        let mut sys = System::new_all().expect("无法读取系统信息");
-        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        // 窗口出现之前只做毫秒级的活：CPU/内存各刷新一次、列磁盘与网卡、
+        // 读 DMI。进程列表界面用不到，不枚举；显卡要加载 NVML 与 Vulkan
+        // （本机约 260ms），跟整机明细一样丢到后台，先把窗口交出去。
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        )
+        .expect("无法读取系统信息");
+        // CPU 使用率是两次采样的差值：这里只取基线，以前会 sleep 200ms 等
+        // 第二次采样，界面因此白等；现在把真实值交给第一个刷新周期（约 1 秒后）。
         sys.refresh_cpu_usage();
-        sys.refresh_memory();
 
         let disks = Disks::new_with_refreshed_list().ok();
         let networks = Networks::new_with_refreshed_list().ok();
-        let gpus = Gpus::new_with_refreshed_list().ok();
+        let gpus_rx = spawn_gpu_watcher();
         let info = StaticInfo::collect(&sys);
         let dmi = crate::dmi::read();
         // 整机明细要走一轮 WMI 查询，放到后台线程，先渲染界面。
         let summary_rx = crate::summary::spawn();
         let summary_loading = summary_rx.is_some();
 
-        let cpu = sys.global_cpu_usage();
-        // 用基线值填满历史，让曲线从启动那一刻起就铺满整个宽度。
+        // CPU 首个周期的历史先留空，拿到第一个真实值后由 refresh 铺满。
         let mut cpu_history = VecDeque::from(vec![0.0f32; HISTORY]);
         if let Some(last) = cpu_history.back_mut() {
-            *last = cpu;
+            *last = sys.global_cpu_usage();
         }
         let mut mem_history = VecDeque::from(vec![0.0f32; HISTORY]);
         if let Some(last) = mem_history.back_mut() {
@@ -249,7 +259,9 @@ impl HwApp {
             sys,
             disks,
             networks,
-            gpus,
+            gpus: Vec::new(),
+            gpus_rx,
+            history_seeded: false,
             info,
             dmi,
             summary: None,
@@ -273,7 +285,7 @@ impl HwApp {
             force_refresh: false,
             last_tick: Instant::now(),
             last_dt: 1.0,
-            last_gpu: Instant::now(),
+            last_static: Instant::now(),
             primed: false,
             ticker_started: false,
         }
@@ -365,6 +377,19 @@ impl HwApp {
     }
 
     /// 后台采集完成后取回结果；通道断开说明采集失败，不再等待。
+    /// 取回后台线程送来的显卡快照。通道一直留着，每帧试读一次（空时立即返回）。
+    fn poll_gpus(&mut self) {
+        let Some(rx) = &self.gpus_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(gpus) => self.gpus = gpus,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            // 后台线程退出（创建失败或界面已关），不再轮询。
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.gpus_rx = None,
+        }
+    }
+
     fn poll_summary(&mut self) {
         let Some(rx) = self.summary_rx.take() else {
             return;
@@ -404,18 +429,25 @@ impl HwApp {
         if let Some(disks) = &mut self.disks {
             disks.refresh(false);
         }
-        if now.duration_since(self.last_gpu) >= Duration::from_secs(5) {
-            self.last_gpu = now;
-            if let Some(gpus) = &mut self.gpus {
-                gpus.refresh(true);
-            }
+        // 显卡由后台线程每 5 秒刷新一次，这里只更新随进程变化的静态信息。
+        if now.duration_since(self.last_static) >= Duration::from_secs(5) {
+            self.last_static = now;
             self.info = StaticInfo::collect(&self.sys);
         }
 
         self.uptime = System::uptime().unwrap_or(self.uptime);
         self.load = read_load();
 
-        push_history(&mut self.cpu_history, self.sys.global_cpu_usage());
+        let cpu = self.sys.global_cpu_usage();
+        // 启动时没有为 CPU 基线等待，历史里的 0 是占位；第一个真实值到了
+        // 再铺满整条曲线，免得前半段是一段假的 0。
+        if !self.history_seeded {
+            self.history_seeded = true;
+            for value in &mut self.cpu_history {
+                *value = cpu;
+            }
+        }
+        push_history(&mut self.cpu_history, cpu);
         push_history(&mut self.mem_history, memory_fraction(&self.sys));
 
         let (mut rx, mut tx) = (0u64, 0u64);
@@ -530,6 +562,7 @@ impl App for HwApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.start_ticker(ui);
         self.poll_summary();
+        self.poll_gpus();
         self.poll_memory_permission();
 
         let due = self.last_tick.elapsed() >= Duration::from_secs(self.interval as u64);
@@ -541,6 +574,53 @@ impl App for HwApp {
 
         pages::draw(self, ui);
     }
+}
+
+/// 显卡的界面快照。
+///
+/// `sysinfo::Gpus` 内部持有 dlopen 的 NVML / Vulkan 句柄（`*mut c_void`），
+/// 不是 `Send`，不能直接跨线程传，所以后台线程只把界面要用的字段送回来。
+pub struct GpuSnapshot {
+    pub vendor: String,
+    pub model: String,
+    pub total_memory: Option<u64>,
+    pub used_memory: Option<u64>,
+    pub usage: Option<f32>,
+    pub pci: String,
+}
+
+/// 后台枚举并周期刷新显卡。
+///
+/// 首次创建要 dlopen NVML 与枚举 Vulkan 设备，本机约 260ms——放在窗口出现
+/// 之前就是那段时间的转圈。放进独立线程后，界面先用空列表渲染，每秒轮询一次
+/// 通道，数据到了再显示；顺带把每 5 秒一次的刷新也从界面线程挪走。
+fn spawn_gpu_watcher() -> Option<std::sync::mpsc::Receiver<Vec<GpuSnapshot>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(mut gpus) = Gpus::new_with_refreshed_list() else {
+            return;
+        };
+        loop {
+            let snapshot = gpus
+                .iter()
+                .map(|gpu| GpuSnapshot {
+                    vendor: gpu.vendor().unwrap_or("未知厂商").to_string(),
+                    model: gpu.model().unwrap_or("未知型号").to_string(),
+                    total_memory: gpu.total_memory(),
+                    used_memory: gpu.used_memory(),
+                    usage: gpu.usage(),
+                    pci: gpu.pci().to_string(),
+                })
+                .collect();
+            // 界面关掉后接收端消失，线程随即退出。
+            if tx.send(snapshot).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+            gpus.refresh(true);
+        }
+    });
+    Some(rx)
 }
 
 fn read_load() -> Option<(f64, f64, f64)> {

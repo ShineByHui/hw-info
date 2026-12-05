@@ -162,6 +162,7 @@ Linux 包里的图标 `assets/icon.png` 与 `icon.ico` 同源，都由 `src/icon
 
 - **纯 CPU 渲染**：CPUI 将整个界面绘制到位图后呈现，适合无 GPU 加速或远程环境。
 - **低频重绘**：后台线程每秒唤醒一次界面，而不是持续 60 FPS 重绘，空闲时 CPU 占用很低。
+- **启动不等数据**：窗口出现前只读 CPU/内存、磁盘、网卡与 DMI（约 15ms）；显卡要 dlopen NVML 与枚举 Vulkan 设备（本机约 260ms），放到后台线程每 5 秒刷新一次，只把界面要用的字段送回界面；整机明细同样在后台。CPU 使用率不再为了取两次采样的差值而 `sleep` 200ms，首个刷新周期（约 1 秒）拿到真实值后把历史铺满。
 - **自绘图表**：面积曲线、环形仪表、进度条都通过 CPUI 的画布 API（矩形、线段、圆、文本）绘制，不引入额外图形库。
 - **系统字体与中文回退**：通过 CPUI 的 `Locale::zh_cn()` 选用简体中文字形，避免额外打包字体；Linux 上再固定 `FontSet::cjk_language`，保证按简体中文挑字，其余交给 fontconfig。
 - **WMI 不用脚本**：早期版本把 PowerShell 脚本编码后交给 `powershell.exe` 执行，这种「隐藏窗口 + Base64 参数」的形态与恶意软件手法重合，容易被 EDR 拦截。现在改为直接调用 WMI 的 COM 自动化接口（`windows` crate 已随 sysinfo 进入依赖树，未新增包），顺带把采集耗时从 7–10 秒降到约 2 秒。
@@ -205,4 +206,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.16
+v0.1.17

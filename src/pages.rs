@@ -782,24 +782,22 @@ fn hardware_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
     let nets = net_rows(app);
     let gpus: Vec<(String, String, String, Option<f32>, String)> = app
         .gpus
-        .as_ref()
-        .map(|gpus| {
-            gpus.iter()
-                .map(|gpu| {
-                    let vendor = gpu.vendor().unwrap_or("未知厂商").to_string();
-                    let model = gpu.model().unwrap_or("未知型号").to_string();
-                    let memory = match (gpu.used_memory(), gpu.total_memory()) {
-                        (Some(used), Some(total)) => {
-                            format!("{} / {}", fmt_bytes(used), fmt_bytes(total))
-                        }
-                        (_, Some(total)) => fmt_bytes(total),
-                        _ => "—".to_string(),
-                    };
-                    (vendor, model, memory, gpu.usage(), gpu.pci().to_string())
-                })
-                .collect()
+        .iter()
+        .map(|gpu| {
+            let memory = match (gpu.used_memory, gpu.total_memory) {
+                (Some(used), Some(total)) => format!("{} / {}", fmt_bytes(used), fmt_bytes(total)),
+                (_, Some(total)) => fmt_bytes(total),
+                _ => "—".to_string(),
+            };
+            (
+                gpu.vendor.clone(),
+                gpu.model.clone(),
+                memory,
+                gpu.usage,
+                gpu.pci.clone(),
+            )
         })
-        .unwrap_or_default();
+        .collect();
 
     let mut dmi_rows: Vec<(&'static str, String)> = Vec::new();
     if let Some(dmi) = &app.dmi {
@@ -1436,24 +1434,16 @@ fn system_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
         .unwrap_or_else(|| "—".to_string());
     let gpus: Vec<(String, String, String, Option<f32>)> = app
         .gpus
-        .as_ref()
-        .map(|gpus| {
-            gpus.iter()
-                .map(|gpu| {
-                    let vendor = gpu.vendor().unwrap_or("未知厂商").to_string();
-                    let model = gpu.model().unwrap_or("未知型号").to_string();
-                    let memory = match (gpu.used_memory(), gpu.total_memory()) {
-                        (Some(used), Some(total)) => {
-                            format!("{} / {}", fmt_bytes(used), fmt_bytes(total))
-                        }
-                        (_, Some(total)) => fmt_bytes(total),
-                        _ => "—".to_string(),
-                    };
-                    (vendor, model, memory, gpu.usage())
-                })
-                .collect()
+        .iter()
+        .map(|gpu| {
+            let memory = match (gpu.used_memory, gpu.total_memory) {
+                (Some(used), Some(total)) => format!("{} / {}", fmt_bytes(used), fmt_bytes(total)),
+                (_, Some(total)) => fmt_bytes(total),
+                _ => "—".to_string(),
+            };
+            (gpu.vendor.clone(), gpu.model.clone(), memory, gpu.usage)
         })
-        .unwrap_or_default();
+        .collect();
 
     ui.grid_cols(2).w_fill().gap(14).children(|ui| {
         ui.card().children(|ui| {
