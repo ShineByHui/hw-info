@@ -107,7 +107,8 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 | --- | --- | --- |
 | Windows（免安装） | `scripts/bundle-windows.ps1`（在 PowerShell 中执行） | `dist/hw-info-<版本>-windows-<架构>/` 与同名 `.zip` |
 | Windows（安装程序） | `scripts/bundle-windows-installer.ps1` | `dist/hw-info-<版本>-win64.exe` |
-| Linux | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop`）与同名 `.tar.gz` |
+| Linux（压缩包） | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop` 与图标）与同名 `.tar.gz` |
+| Linux（Debian/Ubuntu） | `scripts/bundle-deb.sh` | `dist/hw-info_<版本>-1_<架构>.deb` |
 | macOS | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` / `MAKE_DMG=1` 另行输出 zip / dmg |
 
 安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认装到 `D:\hw-info`（D: 不存在或不是固定磁盘时退回 `%LOCALAPPDATA%\Programs\hw-info`），数据盘不在 D: 的机器可加 `-DataDrive E:` 覆盖；可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
@@ -118,11 +119,25 @@ Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根�
 sudo tar -xzf hw-info-<版本>-linux-x86_64.tar.gz -C / --strip-components=1
 ```
 
+Debian / Ubuntu 用 `bundle-deb.sh` 直接出安装包，不需要 root 打包，也不需要 `debuild` 那套：
+
+```bash
+./scripts/bundle-deb.sh
+sudo apt install ./dist/hw-info_<版本>-1_amd64.deb
+sudo apt remove hw-info              # 卸载
+```
+
+包里装的是 `/usr/bin/hw-info`、桌面入口、256×256 图标与文档（README、copyright、changelog），装完即可在应用菜单里找到「系统硬件信息」，也能直接敲 `hw-info`。两个可选覆盖：`DEB_VERSION=0.1.16-2` 改 Debian 版本号（只重打包不改代码时用），`MAINTAINER="名字 <邮箱>"` 改维护者（默认取 `git log -1` 的作者）。
+
+依赖分两部分：`dpkg-shlibdeps` 自动算出的 ELF 直接依赖（`libc6`、`libgcc-s1`），加上脚本里手写的 dlopen 依赖（`libfontconfig1`、`libx11-6`、`libx11-xcb1`、`libxcursor1`、`libxi6`、`libxkbcommon0`、`libxkbcommon-x11-0`、`libwayland-client0`）——这些库是 winit 与 fontconfig 在运行时用 `dlopen` 加载的，ELF 里没有记录，不写就会被 `apt` 漏装。`fonts-noto-cjk` 与 `pkexec | policykit-1` 放在 `Recommends`（没有中文字体界面会显示方块，内存条授权需要 `pkexec`）。
+
+注意包里的 `libc6` 下限来自**打包机器**的 glibc（在 Ubuntu 26.04 上打出来是 `>= 2.43`，装不进 24.04）。要给更老的发行版用，就在那个发行版（或它的容器）里打包。
+
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
 
 exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `assets/app.rc` 得到：图标来自 `src/icon.rs` 的像素算法（`cargo test -- --ignored` 可重新生成 `assets/icon.ico`），版本号跟随 `Cargo.toml`。找不到 `rc.exe` 时只丢图标，不影响构建。
 
-还没有做 `.deb`：需要维护者信息与许可证文件，需要的话再加。
+Linux 包里的图标 `assets/icon.png` 与 `icon.ico` 同源，都由 `src/icon.rs` 的像素算法画出（从 ico 的 256×256 帧导出），没有它就退回系统主题里的通用图标。仓库目前没有 `LICENSE` 文件，所以 deb 的 `copyright` 按「保留所有权利」写；一旦放了 `LICENSE`/`LICENSE.md`/`COPYING`，脚本会把它装进 `/usr/share/doc/hw-info/` 并在 `copyright` 里指向它。
 
 ## 操作
 
@@ -158,7 +173,8 @@ exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `asse
 build.rs        # 把 assets/app.rc（图标 + 版本信息）编译成 Windows 资源
 assets/
 ├── app.rc      # Windows 资源脚本
-└── icon.ico    # 由 src/icon.rs 生成，供 exe 与安装包使用
+├── icon.ico    # 由 src/icon.rs 生成，供 exe 与安装包使用
+└── icon.png    # 同上，256×256，Linux 的桌面图标
 src/
 ├── main.rs      # 入口：窗口选项、主题、应用图标
 ├── app.rs       # 应用状态、数据采集、刷新节奏、页面路由
@@ -189,4 +205,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.15
+v0.1.16
