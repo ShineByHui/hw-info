@@ -600,6 +600,9 @@ fn collect() -> Option<Summary> {
         os_build,
         os_ubr,
         os_display_version,
+        // 内核版本是 Linux 的概念，Windows 上一直为 None；
+        // 这个字段漏填过一次，导致 Windows 目标的字面量编译不过。
+        os_kernel: None,
         os_arch: os
             .as_ref()
             .and_then(|row| value(row.text("OSArchitecture"))),
