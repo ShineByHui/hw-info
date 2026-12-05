@@ -423,13 +423,13 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                     .truncate();
             });
             if let Some(gpu) = &info.gpu {
-                let _ = ui.badge(gpu.badge()).primary();
-                ui.column().w(220).items_end().gap(2).children(|ui| {
-                    ui.text(gpu.name.clone())
-                        .text_sm()
-                        .font_medium()
-                        .w_fill()
-                        .truncate();
+                // 徽标与显卡名放在同一行里居中对齐；否则整列两行文本相对于徽标
+                // 垂直居中时，第一行会显得比徽标高半行。
+                ui.column().w(300).items_end().gap(2).children(|ui| {
+                    ui.row().max_w(300).items_center().gap(8).children(|ui| {
+                        let _ = ui.badge(gpu.badge()).primary();
+                        ui.text(gpu.name.clone()).text_sm().font_medium().truncate();
+                    });
                     ui.text(gpu.memory_text())
                         .text_sm()
                         .text_color(t.muted_foreground);
