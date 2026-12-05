@@ -216,10 +216,20 @@ echo "卸载     sudo apt remove $PKG"
 
 if [[ "$DO_INSTALL" == 1 ]]; then
   echo
+  # apt 平时用无特权用户 _apt 读安装包；dist/ 在 $HOME 下（常见 0750），_apt 进不去，
+  # 于是它会「脱离沙盒、提权为 root」读文件并打一条 `pkgAcquire::Run (13: 权限不够)`
+  # 的提示。先拷到 /tmp 再装，这条提示就不会出现。
+  TMPDIR_DEB="$(mktemp -d)"
+  chmod 755 "$TMPDIR_DEB"   # mktemp 给的是 0700，_apt 需要能穿过去
+  cp "$OUT" "$TMPDIR_DEB/"
+  TMP_DEB="$TMPDIR_DEB/$(basename "$OUT")"
+  chmod 644 "$TMP_DEB"
+  trap 'rm -rf "$TMPDIR_DEB"' EXIT
+
   if [[ "$(id -u)" == 0 ]]; then
-    apt-get install -y "$OUT"
+    apt-get install -y "$TMP_DEB"
   elif command -v sudo >/dev/null 2>&1; then
-    sudo apt-get install -y "$OUT"
+    sudo apt-get install -y "$TMP_DEB"
   else
     echo "没有 sudo，无法自动安装；请手动运行：apt-get install $OUT" >&2
     exit 1
