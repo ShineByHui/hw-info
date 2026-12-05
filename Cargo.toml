@@ -1,6 +1,6 @@
 [package]
 name = "hw-info"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 description = "系统硬件信息 - 基于 CPUI 的 CPU 渲染桌面工具"
 
@@ -11,6 +11,11 @@ sysinfo = "0.40"
 # Unix 上取本地时间需要 localtime_r；libc 已在 sysinfo 的依赖树里，不增加构建量。
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# X11 启动通知握手（见 src/x11_startup.rs）。x11-dl 是 dlopen 绑定，不产生 NEEDED，
+# 且已在 winit 的依赖树里，不额外增加编译量。
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = "2.21"
 
 # 直接调用 WMI/COM 与注册表，避免启动 PowerShell 脚本（易被杀软标记）。
 [target.'cfg(windows)'.dependencies]

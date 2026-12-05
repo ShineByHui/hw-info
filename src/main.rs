@@ -12,6 +12,8 @@ mod linux;
 mod pages;
 mod summary;
 mod ui_kit;
+#[cfg(target_os = "linux")]
+mod x11_startup;
 #[cfg(windows)]
 mod wmi;
 
@@ -50,6 +52,11 @@ fn main() -> Result<(), cpui::Error> {
 
     #[cfg(target_os = "linux")]
     prefer_x11();
+
+    // 从启动台/应用菜单启动时，桌面环境在等 startup-notification 的完成信号；
+    // 不补上它就一直显示等待光标。放在 run 之前：线程会等窗口映射后再收尾。
+    #[cfg(target_os = "linux")]
+    x11_startup::notify_finished();
 
     cpui::run(options, app::HwApp::new())
 }
