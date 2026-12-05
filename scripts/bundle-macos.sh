@@ -9,7 +9,7 @@ set -euo pipefail
 #   SIGN=0 ./scripts/bundle-macos.sh                 # 不签名
 #   CODESIGN_IDENTITY="Developer ID Application: …" ./scripts/bundle-macos.sh
 #   MAKE_ZIP=1 ./scripts/bundle-macos.sh             # 额外输出 zip
-#   MAKE_DMG=1 ./scripts/bundle-macos.sh             # 额外输出 dmg
+#   MAKE_DMG=1 ./scripts/bundle-macos.sh             # 额外输出 dmg（转发给 bundle-dmg.sh）
 #
 # 产物：
 #   dist/hw-info.app
@@ -49,6 +49,12 @@ cp "$BIN" "$APP/Contents/MacOS/hw-info"
 chmod +x "$APP/Contents/MacOS/hw-info"
 cp "$ROOT/README.md" "$APP/Contents/Resources/README.md"
 
+if [[ ! -f "$ROOT/assets/app.icns" ]]; then
+  echo "缺少 assets/app.icns，请先执行：cargo test icon::tests::writes_icns_file -- --ignored" >&2
+  exit 1
+fi
+cp "$ROOT/assets/app.icns" "$APP/Contents/Resources/AppIcon.icns"
+
 # 部分 Launch Services 路径仍会读取 PkgInfo。
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
@@ -61,6 +67,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>系统硬件信息</string>
   <key>CFBundleExecutable</key><string>hw-info</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>hw-info</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -98,16 +105,9 @@ if [[ "$MAKE_ZIP" == "1" ]]; then
 fi
 
 if [[ "$MAKE_DMG" == "1" ]]; then
-  DMG="$ROOT/dist/hw-info-$VERSION-macos.dmg"
-  rm -f "$DMG"
-  STAGE="$ROOT/dist/dmg-root"
-  rm -rf "$STAGE"
-  mkdir -p "$STAGE"
-  cp -R "$APP" "$STAGE/"
-  ln -s /Applications "$STAGE/Applications"
-  hdiutil create -quiet -volname "系统硬件信息" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-  rm -rf "$STAGE"
-  echo "磁盘映像 $DMG"
+  # dmg 的目录树、ditto 拷贝与 hdiutil 调用都收在 bundle-dmg.sh 里，
+  # 这里只做转发，避免两份实现各自演化。
+  SKIP_BUNDLE=1 "$ROOT/scripts/bundle-dmg.sh"
 fi
 
 echo "已打包 $APP"

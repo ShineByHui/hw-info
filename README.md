@@ -111,7 +111,18 @@ PROFILE=debug ./scripts/bundle.sh   # debug 包
 | Windows（安装程序） | `scripts/bundle-windows-installer.ps1` | `dist/hw-info-<版本>-win64.exe` |
 | Linux（压缩包） | `scripts/bundle-linux.sh` | `dist/hw-info-<版本>-linux-<架构>/`（含 `.desktop` 与图标）与同名 `.tar.gz` |
 | Linux（Debian/Ubuntu） | `scripts/bundle-deb.sh` | `dist/hw-info_<版本>-1_<架构>.deb` |
-| macOS | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` / `MAKE_DMG=1` 另行输出 zip / dmg |
+| macOS（应用包） | `scripts/bundle-macos.sh` | `dist/hw-info.app`；`MAKE_ZIP=1` 另行输出 zip，`MAKE_DMG=1` 生成 dmg |
+| macOS（磁盘映像） | `scripts/bundle-dmg.sh` | `dist/hw-info-<版本>-macos.dmg`（内含 `.app` 与「应用程序」快捷方式） |
+
+macOS 的 dmg 用系统自带的 `hdiutil` 与 `ditto` 制作，不需要证书或第三方工具：
+
+```bash
+./scripts/bundle-dmg.sh                 # 构建 + ad-hoc 签名后打 dmg
+SKIP_BUNDLE=1 ./scripts/bundle-dmg.sh   # 复用 dist/hw-info.app，只重新打 dmg
+REMOVE_APP=1 ./scripts/bundle-dmg.sh    # 打完删掉 dist/hw-info.app
+```
+
+拷贝 `.app` 用 `ditto` 而不是 `cp -R`：后者可能丢扩展属性，复制出来的 app 签名会失效，Gatekeeper 评估不过。打好的 app 默认留在 `dist/`，方便本地直接运行。
 
 安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认装到 `D:\hw-info`（D: 不存在或不是固定磁盘时退回 `%LOCALAPPDATA%\Programs\hw-info`），数据盘不在 D: 的机器可加 `-DataDrive E:` 覆盖；可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
 
@@ -142,7 +153,7 @@ sudo apt remove hw-info              # 卸载
 
 macOS 默认 ad-hoc 签名，本机可直接运行；分发给他人仍需 Developer ID 签名与公证，否则 Gatekeeper 会拦截。
 
-exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `assets/app.rc` 得到：图标来自 `src/icon.rs` 的像素算法（`cargo test -- --ignored` 可重新生成 `assets/icon.ico`），版本号跟随 `Cargo.toml`。找不到 `rc.exe` 时只丢图标，不影响构建。
+exe 的图标与版本资源由 `build.rs` 调用 MSVC 的 `rc.exe` 编译 `assets/app.rc` 得到：图标来自 `src/icon.rs` 的像素算法（`cargo test -- --ignored` 可重新生成 `assets/icon.ico` 与 macOS 的 `assets/app.icns`），版本号跟随 `Cargo.toml`。找不到 `rc.exe` 时只丢图标，不影响构建。
 
 Linux 包里的图标 `assets/icon.png` 与 `icon.ico` 同源，都由 `src/icon.rs` 的像素算法画出（从 ico 的 256×256 帧导出），没有它就退回系统主题里的通用图标。仓库目前没有 `LICENSE` 文件，所以 deb 的 `copyright` 按「保留所有权利」写；一旦放了 `LICENSE`/`LICENSE.md`/`COPYING`，脚本会把它装进 `/usr/share/doc/hw-info/` 并在 `copyright` 里指向它。
 
@@ -183,6 +194,7 @@ build.rs        # 把 assets/app.rc（图标 + 版本信息）编译成 Windows 
 assets/
 ├── app.rc      # Windows 资源脚本
 ├── icon.ico    # 由 src/icon.rs 生成，供 exe 与安装包使用
+├── app.icns    # 同上，macOS 的 .app 图标
 └── icon.png    # 同上，256×256，Linux 的桌面图标
 src/
 ├── main.rs      # 入口：窗口选项、主题、应用图标

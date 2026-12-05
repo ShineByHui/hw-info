@@ -84,6 +84,20 @@ mod tests {
     /// ICO 里打包的尺寸，覆盖任务栏、资源管理器与安装程序的常见需求。
     const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 
+    /// iconset 里需要的尺寸与文件名，覆盖 1x 与 2x。
+    const ICNS_LAYERS: [(&str, u32); 10] = [
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    ];
+
     /// 生成多尺寸 ICO 文件内容。
     pub fn ico() -> Vec<u8> {
         let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
@@ -162,5 +176,135 @@ mod tests {
     fn writes_icon_file() {
         std::fs::create_dir_all("assets").expect("创建 assets 目录");
         std::fs::write("assets/icon.ico", ico()).expect("写入 icon.ico");
+    }
+
+    /// 最小的 PNG 编码：每个尺寸都从像素算法原生渲染，避免把 256 放大到 1024 变糊。
+    ///
+    /// 只用于生成图标源文件，压缩用 deflate 的 stored 块（不压缩），
+    /// 随后交给 sips 重新压缩——这样不必为一次性的图标生成引入 PNG 编码依赖。
+    fn png(size: u32) -> Vec<u8> {
+        let pixels = rgba(size);
+        let stride = (size * 4) as usize;
+        let mut raw = Vec::with_capacity(size as usize * (stride + 1));
+        for row in 0..size as usize {
+            // 每行前缀是过滤器类型，0 表示不过滤。
+            raw.push(0);
+            raw.extend_from_slice(&pixels[row * stride..(row + 1) * stride]);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut header = Vec::with_capacity(13);
+        header.extend_from_slice(&size.to_be_bytes());
+        header.extend_from_slice(&size.to_be_bytes());
+        // 8 位 RGBA、压缩方式 0、过滤器 0、无隔行。
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &header);
+        chunk(&mut out, b"IDAT", &zlib_stored(&raw));
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
+    }
+
+    /// zlib 容器加 deflate 的 stored 块：逐块写长度、反码与原始字节。
+    fn zlib_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x78, 0x01];
+        let mut blocks = data.chunks(65_535).peekable();
+        while let Some(block) = blocks.next() {
+            let last = blocks.peek().is_none();
+            out.push(u8::from(last));
+            let length = block.len() as u16;
+            out.extend_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(&(!length).to_le_bytes());
+            out.extend_from_slice(block);
+        }
+        out.extend_from_slice(&adler32(data).to_be_bytes());
+        out
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut low, mut high) = (1u32, 0u32);
+        for &byte in bytes {
+            low = (low + u32::from(byte)) % 65_521;
+            high = (high + low) % 65_521;
+        }
+        (high << 16) | low
+    }
+
+    #[test]
+    fn encodes_png_header() {
+        let data = png(4);
+        assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&data[12..16], b"IHDR");
+        assert_eq!(u32::from_be_bytes(data[16..20].try_into().unwrap()), 4);
+        assert_eq!(u32::from_be_bytes(data[20..24].try_into().unwrap()), 4);
+    }
+
+    /// 生成 assets/app.icns 供 macOS 的 .app 使用。
+    ///
+    /// 自写的 PNG 不压缩，体积太大，先让系统自带的 sips 重新压一遍，
+    /// 再用 iconutil 合成 icns；两个工具都是 macOS 自带，不需要额外安装。
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "生成 assets/app.icns 时手动执行：cargo test -- --ignored"]
+    fn writes_icns_file() {
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!("hw-info-iconset-{}", std::process::id()));
+        let raw = root.join("raw");
+        let iconset = root.join("AppIcon.iconset");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&raw).expect("创建临时目录");
+        std::fs::create_dir_all(&iconset).expect("创建 iconset 目录");
+
+        for (name, size) in ICNS_LAYERS {
+            let source = raw.join(name);
+            std::fs::write(&source, png(size)).expect("写入 PNG");
+            let status = Command::new("/usr/bin/sips")
+                .args(["-s", "format", "png"])
+                .arg(&source)
+                .arg("--out")
+                .arg(iconset.join(name))
+                .status()
+                .expect("运行 sips");
+            assert!(status.success(), "sips 转换失败：{name}");
+        }
+
+        std::fs::create_dir_all("assets").expect("创建 assets 目录");
+        let status = Command::new("/usr/bin/iconutil")
+            .args(["-c", "icns"])
+            .arg(&iconset)
+            .arg("-o")
+            .arg("assets/app.icns")
+            .status()
+            .expect("运行 iconutil");
+        assert!(status.success(), "iconutil 生成 icns 失败");
+        let written = std::fs::metadata("assets/app.icns")
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written > 0, "iconutil 没有写出 app.icns");
     }
 }
