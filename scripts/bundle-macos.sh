@@ -20,6 +20,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=macos-common.sh
+source "$ROOT/scripts/macos-common.sh"
+
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "bundle-macos.sh 需要在 macOS 上运行" >&2
   exit 1
@@ -32,6 +35,8 @@ MAKE_DMG="${MAKE_DMG:-0}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+# Finder 与「应用程序」里显示的名字：简体中文环境为「系统硬件信息」，其余为 hw-info。
+PRODUCT="$(product_name)"
 APP="$ROOT/dist/hw-info.app"
 BIN="$ROOT/target/$PROFILE/hw-info"
 BUNDLE_ID="com.hwinfo.HardwareInfo"
@@ -64,7 +69,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-  <key>CFBundleDisplayName</key><string>系统硬件信息</string>
+  <key>CFBundleDisplayName</key><string>$PRODUCT</string>
   <key>CFBundleExecutable</key><string>hw-info</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

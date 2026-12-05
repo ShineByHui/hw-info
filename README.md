@@ -124,6 +124,8 @@ REMOVE_APP=1 ./scripts/bundle-dmg.sh    # 打完删掉 dist/hw-info.app
 
 拷贝 `.app` 用 `ditto` 而不是 `cp -R`：后者可能丢扩展属性，复制出来的 app 签名会失效，Gatekeeper 评估不过。打好的 app 默认留在 `dist/`，方便本地直接运行。
 
+dmg 文件名保持 ASCII（`hw-info-<版本>-macos.dmg`）；包内应用名与挂载卷名跟随系统首选语言：简体中文环境是 `系统硬件信息.app`，其余环境是 `hw-info.app`，也可以用 `PRODUCT_NAME=...` 覆盖。`Info.plist` 的 `CFBundleDisplayName` 用同一个名字。
+
 安装程序需要 Inno Setup 6.3+（`winget install --id JRSoftware.InnoSetup -e`），界面与文件清单在 `scripts/hw-info.iss`：默认装到 `D:\hw-info`（D: 不存在或不是固定磁盘时退回 `%LOCALAPPDATA%\Programs\hw-info`），数据盘不在 D: 的机器可加 `-DataDrive E:` 覆盖；可勾选桌面图标，卸载时会询问是否一并删除界面偏好。
 
 Linux 包解压后把 `<PREFIX>`（默认 `/usr`）下的内容拷到系统根目录即可：
@@ -227,4 +229,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.19
+v0.1.20

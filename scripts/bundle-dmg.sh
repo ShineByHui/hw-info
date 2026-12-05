@@ -12,12 +12,17 @@ set -euo pipefail
 #   REMOVE_APP=1 ./scripts/bundle-dmg.sh     # 打完删掉 dist/hw-info.app
 #
 # 产物：dist/hw-info-<版本>-macos.dmg
+#       文件名保持 ASCII；包里的应用名与挂载后的卷名跟随系统首选语言
+#       （简体中文为「系统硬件信息」，其余为 hw-info），可用 PRODUCT_NAME 覆盖。
 #
 # 拷贝 app 用 ditto 而不是 cp -R：后者可能丢扩展属性，复制出来的 app 签名会失效，
 # Gatekeeper 评估不过。打好的 app 默认留在 dist，方便本地直接运行。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+# shellcheck source=macos-common.sh
+source "$ROOT/scripts/macos-common.sh"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "bundle-dmg.sh 需要在 macOS 上运行" >&2
@@ -26,6 +31,7 @@ fi
 
 APP="$ROOT/dist/hw-info.app"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+PRODUCT="$(product_name)"
 DMG="$ROOT/dist/hw-info-$VERSION-macos.dmg"
 
 if [[ "${SKIP_BUNDLE:-0}" == "1" ]]; then
@@ -41,11 +47,11 @@ fi
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hw-info-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
-ditto "$APP" "$STAGE/hw-info.app"
+ditto "$APP" "$STAGE/$PRODUCT.app"
 ln -s /Applications "$STAGE/Applications"
 
 rm -f "$DMG"
-hdiutil create -quiet -volname "系统硬件信息" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+hdiutil create -quiet -volname "$PRODUCT" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 
 if [[ "${REMOVE_APP:-0}" == "1" ]]; then
   rm -rf "$APP"
