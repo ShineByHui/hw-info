@@ -21,10 +21,11 @@ pub enum Tab {
     Storage,
     Network,
     System,
+    About,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 8] = [
+    pub const ALL: [Tab; 9] = [
         Tab::Overview,
         Tab::Basic,
         Tab::Hardware,
@@ -33,6 +34,7 @@ impl Tab {
         Tab::Storage,
         Tab::Network,
         Tab::System,
+        Tab::About,
     ];
 
     /// 实时监控模式下的页面，不含「基本信息」。
@@ -56,6 +58,7 @@ impl Tab {
             Tab::Storage => "存储",
             Tab::Network => "网络",
             Tab::System => "系统",
+            Tab::About => "关于",
         }
     }
 
@@ -69,6 +72,7 @@ impl Tab {
             Tab::Storage => "磁盘容量、文件系统与读写活动",
             Tab::Network => "网卡状态、地址与实时吞吐",
             Tab::System => "操作系统、主机与固件信息",
+            Tab::About => "应用信息、作者与 GitHub 仓库地址",
         }
     }
 
@@ -82,6 +86,7 @@ impl Tab {
             Tab::Storage => IconName::HardDrive,
             Tab::Network => IconName::Wifi,
             Tab::System => IconName::Info,
+            Tab::About => IconName::Info,
         }
     }
 }
@@ -238,7 +243,7 @@ impl HwApp {
         // 默认只看基本信息；上次的选择记在用户配置里。
         let mode = env_tab
             .map(|tab| {
-                if tab == Tab::Basic {
+                if tab == Tab::Basic || tab == Tab::About {
                     ViewMode::Basic
                 } else {
                     ViewMode::Monitor
@@ -307,11 +312,20 @@ impl HwApp {
     }
 
     /// 切换界面形态，并记住选择。
+    ///
+    /// 「关于」不属于任一形态，两种形态下都能进入；停在「关于」时再点当前
+    /// 形态的按钮，回到该形态的默认页面。
     pub fn set_mode(&mut self, mode: ViewMode) {
         if self.mode == mode {
+            if self.tab == Tab::About {
+                self.tab = match mode {
+                    ViewMode::Basic => Tab::Basic,
+                    ViewMode::Monitor => self.last_monitor_tab,
+                };
+            }
             return;
         }
-        if self.mode == ViewMode::Monitor {
+        if self.mode == ViewMode::Monitor && self.tab != Tab::About {
             self.last_monitor_tab = self.tab;
         }
         self.mode = mode;

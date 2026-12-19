@@ -2,6 +2,7 @@
 
 use cpui::{Align, Color, FileDialog, IconName, Sizing, Style, Theme, Ui};
 
+use crate::about;
 use crate::app::{HwApp, Tab, ViewMode};
 use crate::format::{
     disk_kind, fmt_bytes, fmt_freq, fmt_percent, fmt_rate, fmt_uint, fmt_unix_utc, fmt_uptime,
@@ -51,36 +52,16 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 });
 
             // 两种界面形态的切换：只看基本信息，或看实时监控。
+            // 停在「关于」时两个形态都不高亮，点任一个回到对应形态的页面。
             ui.row().w_fill().gap(6).pb(10).children(|ui| {
-                if app.mode == ViewMode::Basic {
-                    let _ = ui
-                        .button(ViewMode::Basic.title())
-                        .small()
-                        .w_fill()
-                        .primary();
-                } else if ui
-                    .button(ViewMode::Basic.title())
-                    .small()
-                    .w_fill()
-                    .ghost()
-                    .clicked()
-                {
-                    app.set_mode(ViewMode::Basic);
-                }
-                if app.mode == ViewMode::Monitor {
-                    let _ = ui
-                        .button(ViewMode::Monitor.title())
-                        .small()
-                        .w_fill()
-                        .primary();
-                } else if ui
-                    .button(ViewMode::Monitor.title())
-                    .small()
-                    .w_fill()
-                    .ghost()
-                    .clicked()
-                {
-                    app.set_mode(ViewMode::Monitor);
+                let on_about = app.tab == Tab::About;
+                for mode in [ViewMode::Basic, ViewMode::Monitor] {
+                    let button = ui.button(mode.title()).small().w_fill();
+                    if app.mode == mode && !on_about {
+                        let _ = button.primary();
+                    } else if button.ghost().clicked() {
+                        app.set_mode(mode);
+                    }
                 }
             });
 
@@ -100,6 +81,12 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 }
             }
 
+            // 「关于」不属于任一形态，两种形态下都放在最下面的「其他」分组。
+            ui.sidebar_label("其他");
+            let tab = Tab::About;
+            ui.sidebar_item(&mut app.tab, tab, tab.title())
+                .icon(tab.icon());
+
             ui.spacer();
 
             ui.column()
@@ -113,7 +100,12 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             let _ = ui.canvas(8.0, 8.0).paint(move |p| {
                                 p.rounded(cpui::Rect::new(1.0, 1.0, 6.0, 6.0), 3.0, t.accent);
                             });
-                            ui.text("仅基本信息").text_sm().font_medium();
+                            ui.text(match app.tab {
+                                Tab::About => "关于",
+                                _ => "仅基本信息",
+                            })
+                            .text_sm()
+                            .font_medium();
                         });
                         ui.text(format!("静态数据 · v{}", env!("CARGO_PKG_VERSION")))
                             .text_sm()
@@ -163,6 +155,7 @@ fn content(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 Tab::Storage => storage_page(app, ui, t),
                 Tab::Network => network_page(app, ui, t),
                 Tab::System => system_page(app, ui, t),
+                Tab::About => about_page(app, ui, t),
             });
     });
 }
@@ -184,7 +177,7 @@ fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
 
             ui.row().gap(8).items_center().children(|ui| {
                 // 基本信息页支持把整页内容复制到剪贴板或导出成文本文件。
-                if app.mode == ViewMode::Basic {
+                if app.mode == ViewMode::Basic && app.tab == Tab::Basic {
                     if ui.button("复制").icon(IconName::Copy).small().clicked() {
                         let text = BasicInfo::collect(app).to_text();
                         ui.copy_text(text);
@@ -204,8 +197,8 @@ fn header(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                         );
                     }
                 }
-                // 刷新节奏只对监控页面有意义。
-                if app.mode == ViewMode::Monitor {
+                // 刷新节奏只对监控页面有意义，「关于」是静态页面不显示。
+                if app.mode == ViewMode::Monitor && app.tab != Tab::About {
                     if app.paused {
                         let _ = ui.badge("已暂停").warning();
                     } else {
@@ -1515,6 +1508,110 @@ fn system_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 });
             });
         }
+    });
+}
+
+// ---------------------------------------------------------------- 关于
+
+fn about_page(_app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
+    ui.card().children(|ui| {
+        ui.row().w_fill().items_center().gap(16).children(|ui| {
+            icon_badge(ui, t, IconName::Cpu, t.accent, 52.0);
+            ui.column().w(Sizing::FILL).gap(4).children(|ui| {
+                ui.row().items_center().gap(8).children(|ui| {
+                    ui.text("系统硬件信息")
+                        .text_size(20.0)
+                        .font_semibold();
+                    let _ = ui
+                        .badge(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .primary();
+                });
+                ui.text("一款用 Rust 编写的桌面硬件信息查看器，界面基于 CPUI 纯 CPU 渲染，不依赖 GPU 与系统 WebView。")
+                    .text_sm()
+                    .text_color(t.muted_foreground);
+            });
+        });
+    });
+
+    ui.row().w_fill().gap(14).items_stretch().children(|ui| {
+        ui.card().w(Sizing::FILL).children(|ui| {
+            card_title(ui, t, IconName::User, t.success, "作者", "");
+            ui.row().items_center().gap(10).children(|ui| {
+                icon_badge(ui, t, IconName::User, t.success, 38.0);
+                ui.column().gap(1).children(|ui| {
+                    ui.text(about::AUTHOR)
+                        .font_semibold()
+                        .text_size(15.0);
+                    ui.text(format!("GitHub @{}", about::AUTHOR_GITHUB))
+                        .text_sm()
+                        .text_color(t.muted_foreground);
+                });
+            });
+            ui.text("项目作者与维护者。")
+                .text_sm()
+                .text_color(t.muted_foreground);
+        });
+
+        ui.card().w(Sizing::FILL).children(|ui| {
+            card_title(ui, t, IconName::Globe, t.accent, "GitHub 仓库", "");
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(8)
+                .p(10)
+                .bg(t.muted)
+                .rounded(t.radius_sm)
+                .children(|ui| {
+                    let _ = ui.icon(IconName::Link).size(14.0).text_color(t.accent);
+                    ui.text(about::GITHUB_URL)
+                        .text_sm()
+                        .font_medium()
+                        .text_color(t.accent)
+                        .w_fill()
+                        .truncate();
+                });
+            let mut open_error = None;
+            ui.row().w_fill().gap(8).children(|ui| {
+                if ui
+                    .button("在浏览器中打开")
+                    .icon(IconName::ExternalLink)
+                    .small()
+                    .primary()
+                    .clicked()
+                {
+                    open_error = about::open_external(about::GITHUB_URL).err();
+                }
+                if ui
+                    .button("复制地址")
+                    .icon(IconName::Copy)
+                    .small()
+                    .clicked()
+                {
+                    ui.copy_text(about::GITHUB_URL.to_string());
+                    ui.toast("已复制 GitHub 地址")
+                        .icon(IconName::ClipboardCheck)
+                        .success();
+                }
+            });
+            if let Some(error) = open_error {
+                ui.toast(format!("打开链接失败：{error}")).danger();
+            }
+            ui.text("源码、更新日志与各平台安装包都在这里发布。")
+                .text_sm()
+                .text_color(t.muted_foreground);
+        });
+    });
+
+    ui.card().children(|ui| {
+        card_title(ui, t, IconName::Info, t.accent, "应用信息", "");
+        ui.grid_cols(2).w_fill().gap(10).children(|ui| {
+            kv(ui, t, "名称", "系统硬件信息（hw-info）");
+            kv(ui, t, "版本", format!("v{}", env!("CARGO_PKG_VERSION")));
+            kv(ui, t, "简介", env!("CARGO_PKG_DESCRIPTION"));
+            kv(ui, t, "开发语言", "Rust（2024 edition）");
+            kv(ui, t, "界面框架", "CPUI 0.1.3 · 纯 CPU 渲染");
+            kv(ui, t, "硬件采集", "sysinfo 0.40 + WMI / sysfs / system_profiler");
+        });
     });
 }
 
