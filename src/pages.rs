@@ -81,12 +81,6 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                 }
             }
 
-            // 「关于」不属于任一形态，两种形态下都放在最下面的「其他」分组。
-            ui.sidebar_label("其他");
-            let tab = Tab::About;
-            ui.sidebar_item(&mut app.tab, tab, tab.title())
-                .icon(tab.icon());
-
             ui.spacer();
 
             ui.column()
@@ -107,9 +101,12 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             .text_sm()
                             .font_medium();
                         });
-                        ui.text(format!("静态数据 · v{}", env!("CARGO_PKG_VERSION")))
-                            .text_sm()
-                            .text_color(t.muted_foreground);
+                        version_row(
+                            app,
+                            ui,
+                            t,
+                            format!("静态数据 · v{}", env!("CARGO_PKG_VERSION")),
+                        );
                     }
                     ViewMode::Monitor => {
                         ui.row().gap(6).items_center().children(|ui| {
@@ -125,16 +122,45 @@ fn sidebar(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
                             .text_sm()
                             .font_medium();
                         });
-                        ui.text(format!(
-                            "每 {} 秒更新 · v{}",
-                            app.interval,
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .text_sm()
-                        .text_color(t.muted_foreground);
+                        version_row(
+                            app,
+                            ui,
+                            t,
+                            format!("每 {} 秒更新 · v{}", app.interval, env!("CARGO_PKG_VERSION")),
+                        );
                     }
                 });
         });
+}
+
+/// 状态卡片里的版本行：版本号后面放一个小问号，点了进入「关于」页。
+///
+/// 「关于」不属于任一形态，放在这里不占导航位；已经在关于页时问号高亮，
+/// 再点一次回到进入前的页面。
+fn version_row(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme, text: String) {
+    ui.row().w_fill().items_center().gap(4).children(|ui| {
+        ui.text(text).text_sm().text_color(t.muted_foreground);
+        ui.spacer();
+        let on_about = app.tab == Tab::About;
+        let button = ui
+            .button("关于")
+            .icon(IconName::Help)
+            .small()
+            .icon_only()
+            .tooltip("关于");
+        let clicked = if on_about {
+            button.primary().clicked()
+        } else {
+            button.ghost().clicked()
+        };
+        if clicked {
+            if on_about {
+                app.set_mode(app.mode);
+            } else {
+                app.tab = Tab::About;
+            }
+        }
+    });
 }
 
 /// 右侧内容区：标题栏 + 可滚动页面。
