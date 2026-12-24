@@ -512,10 +512,7 @@ impl BasicInfo {
                         if let Some(connection) = &net.connection {
                             details.push(("连接名称", connection.clone()));
                         }
-                        details.push((
-                            "状态",
-                            if net.enabled { "已启用" } else { "已禁用" }.to_string(),
-                        ));
+                        details.push(("状态", net.status_label().to_string()));
                         details.push(("最大网速", speed));
                         details.push((
                             "MAC 地址",

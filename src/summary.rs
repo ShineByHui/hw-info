@@ -197,9 +197,12 @@ pub struct NetAdapter {
     pub name: String,
     pub mac: Option<String>,
     pub connection: Option<String>,
-    /// 协商速率（bit/s）。
+    /// 协商速率（bit/s）。链路未连通时为空。
     pub speed_bps: Option<u64>,
+    /// 是否已在系统中启用（不代表已连上网络）。
     pub enabled: bool,
+    /// 链路是否连通；平台取不到时为 `None`。
+    pub link_up: Option<bool>,
 }
 
 impl NetAdapter {
@@ -233,6 +236,24 @@ impl NetAdapter {
             "无线网卡"
         } else {
             "有线网卡"
+        }
+    }
+
+    /// 链路是否已连通（已启用且网线/对端正常）。
+    pub fn is_connected(&self) -> bool {
+        self.enabled && self.link_up == Some(true)
+    }
+
+    /// 展示用状态：已连接 / 未连接 / 已禁用 / 已启用。
+    pub fn status_label(&self) -> &'static str {
+        if !self.enabled {
+            "已禁用"
+        } else {
+            match self.link_up {
+                Some(true) => "已连接",
+                Some(false) => "未连接",
+                None => "已启用",
+            }
         }
     }
 }
@@ -396,11 +417,12 @@ impl Summary {
             .collect()
     }
 
-    /// 优先展示的网卡：已启用且不是虚拟网卡。
+    /// 优先展示的网卡：已连接的优先，其次已启用且不是虚拟网卡。
     pub fn primary_net(&self) -> Option<&NetAdapter> {
         let real = self.net_adapters();
         real.iter()
-            .find(|net| net.enabled)
+            .find(|net| net.is_connected())
+            .or_else(|| real.iter().find(|net| net.enabled))
             .or_else(|| real.first())
             .copied()
     }
@@ -574,21 +596,61 @@ fn collect() -> Option<Summary> {
         })
         .collect();
 
+    // 管理状态（是否禁用）与链路状态（是否插线/对端响应）要分开看：
+    // `Win32_NetworkAdapter.NetEnabled` 在网线未插时也是 False，不能据此判断「已禁用」。
+    // `MSFT_NetAdapter` 提供 InterfaceAdminStatus（1=启用、2=禁用）与
+    // MediaConnectState（1=已连接、2=未连接）。
+    let net_states: std::collections::HashMap<String, (Option<bool>, Option<bool>, Option<u64>)> =
+        Connection::open("ROOT\\StandardCimv2")
+            .map(|ns| {
+                ns.query("SELECT * FROM MSFT_NetAdapter")
+                    .iter()
+                    .filter_map(|row| {
+                        let description = row.text("InterfaceDescription")?.to_ascii_uppercase();
+                        let admin_up = row
+                            .u32("InterfaceAdminStatus")
+                            .map(|status| status == 1);
+                        let link_up = row.u32("MediaConnectState").map(|status| status == 1);
+                        let speed = row.u64("Speed").filter(|speed| *speed > 0);
+                        Some((description, (admin_up, link_up, speed)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
     let mut nets: Vec<NetAdapter> = cim
         .query("SELECT * FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE")
         .iter()
         .filter_map(|row| {
+            let name = value(row.text("Name"))?;
+            let state = net_states.get(&name.to_ascii_uppercase());
+            let admin_up = state.and_then(|(admin, _, _)| *admin);
+            let link_up = state.and_then(|(_, link, _)| *link);
+            let enabled = admin_up.unwrap_or_else(|| row.boolean("NetEnabled").unwrap_or(false));
+            let speed_bps = if link_up == Some(false) {
+                None
+            } else {
+                state
+                    .and_then(|(_, _, speed)| *speed)
+                    .or_else(|| row.u64("Speed"))
+            };
             Some(NetAdapter {
-                name: value(row.text("Name"))?,
+                name,
                 mac: value(row.text("MACAddress")),
                 connection: value(row.text("NetConnectionID")),
-                speed_bps: row.u64("Speed"),
-                enabled: row.boolean("NetEnabled").unwrap_or(false),
+                speed_bps,
+                enabled,
+                link_up,
             })
         })
         .collect();
-    // 已启用的排前面；驱动重装后 WMI 可能保留同名残影（`#2`），按名称去重。
-    nets.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.name.cmp(&b.name)));
+    // 已连接的排前面，其次已启用；驱动重装后 WMI 可能保留同名残影（`#2`），按名称去重。
+    nets.sort_by(|a, b| {
+        b.is_connected()
+            .cmp(&a.is_connected())
+            .then_with(|| b.enabled.cmp(&a.enabled))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     let mut seen = std::collections::HashSet::new();
     nets.retain(|net| seen.insert(net.label()));
 

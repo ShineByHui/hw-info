@@ -505,6 +505,7 @@ fn net_adapters(root: &Json) -> Vec<NetAdapter> {
                 // system_profiler 不报协商速率，留空由页面省略。
                 speed_bps: None,
                 enabled,
+                link_up: Some(enabled),
             })
         })
         .collect();

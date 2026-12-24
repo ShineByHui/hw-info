@@ -789,6 +789,10 @@ fn net_adapters() -> Vec<NetAdapter> {
                 .map(|mac| mac.to_ascii_uppercase())
                 .filter(|mac| !mac.is_empty() && mac != "00:00:00:00:00:00");
             let state = read_trimmed(base.join("operstate")).unwrap_or_default();
+            let flags = read_trimmed(base.join("flags"))
+                .and_then(|flags| u64::from_str_radix(flags.trim_start_matches("0x"), 16).ok());
+            // IFF_UP（0x1）表示管理员启用；operstate 才代表链路是否连通。
+            let admin_up = flags.map(|flags| flags & 0x1 != 0).unwrap_or(state == "up");
             let wireless = base.join("wireless").exists() || name.starts_with("wl");
             Some(NetAdapter {
                 name,
@@ -805,7 +809,8 @@ fn net_adapters() -> Vec<NetAdapter> {
                 speed_bps: read_number(base.join("speed"))
                     .filter(|mbps| *mbps > 0)
                     .and_then(|mbps| mbps.checked_mul(1_000_000)),
-                enabled: state == "up",
+                enabled: admin_up,
+                link_up: Some(state == "up"),
             })
         })
         .collect();
