@@ -114,11 +114,12 @@ pub fn fmt_capacity_decimal(bytes: u64) -> String {
     }
 }
 
-/// 网络链路的最大传输速率（bit/s），换算成字节每秒展示：
-/// 1 Gbps → `125 MB/s`，2.4 Gbps → `300 MB/s`（网络速率按十进制换算）。
+/// 网络链路的最大传输速率（bit/s），换算成字节每秒并附上原始 bit 单位：
+/// 1 Gbps → `125 MB/s（1.0 Gbps）`，2.4 Gbps → `300.3 MB/s（2.4 Gbps）`。
+/// 网络速率按十进制换算。
 pub fn fmt_link_speed(bits_per_second: u64) -> String {
     let bytes = bits_per_second as f64 / 8.0;
-    if bytes >= 1_000_000_000.0 {
+    let bytes_text = if bytes >= 1_000_000_000.0 {
         format!("{:.1} GB/s", bytes / 1e9)
     } else if bytes >= 1_000_000.0 {
         let mb = bytes / 1e6;
@@ -132,7 +133,17 @@ pub fn fmt_link_speed(bits_per_second: u64) -> String {
         format!("{text} KB/s")
     } else {
         format!("{bytes:.0} B/s")
-    }
+    };
+    let bits_text = if bits_per_second >= 1_000_000_000 {
+        format!("{:.1} Gbps", bits_per_second as f64 / 1e9)
+    } else if bits_per_second >= 1_000_000 {
+        format!("{:.0} Mbps", bits_per_second as f64 / 1e6)
+    } else if bits_per_second >= 1_000 {
+        format!("{:.0} Kbps", bits_per_second as f64 / 1e3)
+    } else {
+        format!("{bits_per_second} bps")
+    };
+    format!("{bytes_text}（{bits_text}）")
 }
 
 /// 频率（MHz）格式化为 GHz。
