@@ -811,6 +811,7 @@ fn net_adapters() -> Vec<NetAdapter> {
                     .and_then(|mbps| mbps.checked_mul(1_000_000)),
                 enabled: admin_up,
                 link_up: Some(state == "up"),
+                max_speed_bps: None,
             })
         })
         .collect();

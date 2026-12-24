@@ -284,6 +284,102 @@ pub fn gpu_memory() -> Vec<(String, u64)> {
     found
 }
 
+/// 各网卡驱动支持的最高速率（bit/s），按驱动描述（`DriverDesc`）索引。
+///
+/// 网线未插或链路断开时 WMI / `MSFT_NetAdapter` 都不报协商速率，但驱动注册表
+/// 里的「连接速度和双工模式」（`*SpeedDuplex`）仍列出支持的档位，取最大值
+/// 即网卡的硬件上限（例如千兆网卡 → 1 Gbps）。
+pub fn net_max_speeds() -> Vec<(String, u64)> {
+    const CLASS_KEY: &str =
+        "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+    let path = wide(CLASS_KEY);
+    let mut key = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(path.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if status.0 != 0 {
+        return Vec::new();
+    }
+
+    let mut found = Vec::new();
+    for index in 0..64 {
+        let mut name = [0u16; 64];
+        let mut length = name.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut length,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status.0 != 0 {
+            break;
+        }
+        let subkey = String::from_utf16_lossy(&name[..length as usize]);
+        if subkey.len() != 4 || !subkey.chars().all(|character| character.is_ascii_digit()) {
+            continue;
+        }
+        let full = format!("{CLASS_KEY}\\{subkey}");
+        let Some(description) = reg_string(&full, "DriverDesc") else {
+            continue;
+        };
+        let enum_path = format!("{full}\\Ndi\\Params\\*SpeedDuplex\\Enum");
+        let mut best = 0u64;
+        for option in 0..40 {
+            if let Some(text) = reg_string(&enum_path, &option.to_string()) {
+                if let Some(speed) = parse_speed_text(&text) {
+                    best = best.max(speed);
+                }
+            }
+        }
+        if best > 0 {
+            found.push((description, best));
+        }
+    }
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    found
+}
+
+/// 从驱动选项文本里取速率，例如 `1.0 Gbps 全双工` → 1 Gbps。
+fn parse_speed_text(text: &str) -> Option<u64> {
+    let upper = text.to_ascii_uppercase();
+    for (unit, multiplier) in [
+        ("GBPS", 1_000_000_000u64),
+        ("MBPS", 1_000_000),
+        ("KBPS", 1_000),
+    ] {
+        let Some(position) = upper.find(unit) else {
+            continue;
+        };
+        let number: String = upper[..position]
+            .trim_end()
+            .chars()
+            .rev()
+            .take_while(|character| character.is_ascii_digit() || *character == '.')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if let Ok(value) = number.parse::<f64>() {
+            return Some((value * multiplier as f64).round() as u64);
+        }
+    }
+    None
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }

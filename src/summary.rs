@@ -203,6 +203,8 @@ pub struct NetAdapter {
     pub enabled: bool,
     /// 链路是否连通；平台取不到时为 `None`。
     pub link_up: Option<bool>,
+    /// 驱动声明的硬件最高速率（bit/s），链路断开时也能读到。
+    pub max_speed_bps: Option<u64>,
 }
 
 impl NetAdapter {
@@ -618,6 +620,11 @@ fn collect() -> Option<Summary> {
             })
             .unwrap_or_default();
 
+    let net_max_speeds: std::collections::HashMap<String, u64> = crate::wmi::net_max_speeds()
+        .into_iter()
+        .map(|(description, speed)| (description.to_ascii_uppercase(), speed))
+        .collect();
+
     let mut nets: Vec<NetAdapter> = cim
         .query("SELECT * FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE")
         .iter()
@@ -634,6 +641,13 @@ fn collect() -> Option<Summary> {
                     .and_then(|(_, _, speed)| *speed)
                     .or_else(|| row.u64("Speed"))
             };
+            // 驱动描述不含 `#2` 这类实例后缀，匹配前先去掉。
+            let driver_key = name
+                .split(" #")
+                .next()
+                .unwrap_or(&name)
+                .to_ascii_uppercase();
+            let max_speed_bps = net_max_speeds.get(&driver_key).copied();
             Some(NetAdapter {
                 name,
                 mac: value(row.text("MACAddress")),
@@ -641,6 +655,7 @@ fn collect() -> Option<Summary> {
                 speed_bps,
                 enabled,
                 link_up,
+                max_speed_bps,
             })
         })
         .collect();

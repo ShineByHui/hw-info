@@ -254,6 +254,7 @@ impl BasicInfo {
                 }
                 if let Some(speed) = net
                     .speed_bps
+                    .or(net.max_speed_bps)
                     .filter(|speed| *speed > 0 && *speed < u64::MAX / 4)
                 {
                     parts.push(fmt_link_speed(speed));
@@ -504,6 +505,7 @@ impl BasicInfo {
                     .map(|net| {
                         let speed = net
                             .speed_bps
+                            .or(net.max_speed_bps)
                             .filter(|speed| *speed > 0 && *speed < u64::MAX / 4)
                             .map(fmt_link_speed)
                             .unwrap_or_else(|| "—".to_string());

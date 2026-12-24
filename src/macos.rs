@@ -506,6 +506,7 @@ fn net_adapters(root: &Json) -> Vec<NetAdapter> {
                 speed_bps: None,
                 enabled,
                 link_up: Some(enabled),
+                max_speed_bps: None,
             })
         })
         .collect();
