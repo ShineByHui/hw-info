@@ -516,7 +516,7 @@ impl BasicInfo {
                             "状态",
                             if net.enabled { "已启用" } else { "已禁用" }.to_string(),
                         ));
-                        details.push(("速率", speed));
+                        details.push(("最大网速", speed));
                         details.push((
                             "MAC 地址",
                             net.mac.clone().unwrap_or_else(|| "—".to_string()),

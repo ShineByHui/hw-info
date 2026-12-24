@@ -114,14 +114,24 @@ pub fn fmt_capacity_decimal(bytes: u64) -> String {
     }
 }
 
-/// 网络链路协商速率（bit/s）。
+/// 网络链路的最大传输速率（bit/s），换算成字节每秒展示：
+/// 1 Gbps → `125 MB/s`，2.4 Gbps → `300 MB/s`（网络速率按十进制换算）。
 pub fn fmt_link_speed(bits_per_second: u64) -> String {
-    if bits_per_second >= 1_000_000_000 {
-        format!("{:.1} Gbps", bits_per_second as f64 / 1e9)
-    } else if bits_per_second >= 1_000_000 {
-        format!("{:.0} Mbps", bits_per_second as f64 / 1e6)
+    let bytes = bits_per_second as f64 / 8.0;
+    if bytes >= 1_000_000_000.0 {
+        format!("{:.1} GB/s", bytes / 1e9)
+    } else if bytes >= 1_000_000.0 {
+        let mb = bytes / 1e6;
+        let text = format!("{mb:.1}");
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        format!("{text} MB/s")
+    } else if bytes >= 1_000.0 {
+        let kb = bytes / 1e3;
+        let text = format!("{kb:.1}");
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        format!("{text} KB/s")
     } else {
-        format!("{} bps", bits_per_second)
+        format!("{bytes:.0} B/s")
     }
 }
 
