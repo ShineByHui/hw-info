@@ -773,7 +773,15 @@ fn net_adapters() -> Vec<NetAdapter> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name == "lo" {
+            // 跳过回环、容器网桥与隧道等虚拟接口，只保留物理网卡。
+            if name == "lo"
+                || [
+                    "veth", "docker", "br-", "virbr", "vmnet", "tun", "tap", "wg", "zt",
+                    "tailscale",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
                 return None;
             }
             let base = entry.path();

@@ -85,6 +85,12 @@ pub struct MonitorInfo {
     pub details: Vec<(&'static str, String)>,
 }
 
+/// 一块网卡：型号加连接名称、状态、速率与 MAC。
+pub struct NetInfo {
+    pub label: String,
+    pub details: Vec<(&'static str, String)>,
+}
+
 pub struct BasicInfo {
     pub machine: String,
     pub subtitle: String,
@@ -94,6 +100,7 @@ pub struct BasicInfo {
     pub storage: Vec<(String, String)>,
     pub monitors: Vec<MonitorInfo>,
     pub sounds: Vec<(String, String)>,
+    pub nets: Vec<NetInfo>,
     pub firmware: Vec<(&'static str, String)>,
     pub battery: Option<BatteryInfo>,
 }
@@ -488,6 +495,69 @@ impl BasicInfo {
 
         let firmware = firmware_rows(app);
 
+        // 全部物理网卡（含被禁用 / 未插线的有线网卡），不只展示当前在用的那一块。
+        let mut nets: Vec<NetInfo> = hardware
+            .map(|summary| {
+                summary
+                    .net_adapters()
+                    .into_iter()
+                    .map(|net| {
+                        let speed = net
+                            .speed_bps
+                            .filter(|speed| *speed > 0 && *speed < u64::MAX / 4)
+                            .map(fmt_link_speed)
+                            .unwrap_or_else(|| "—".to_string());
+                        let mut details: Vec<(&'static str, String)> = Vec::new();
+                        details.push(("类型", net.kind_label().to_string()));
+                        if let Some(connection) = &net.connection {
+                            details.push(("连接名称", connection.clone()));
+                        }
+                        details.push((
+                            "状态",
+                            if net.enabled { "已启用" } else { "已禁用" }.to_string(),
+                        ));
+                        details.push(("速率", speed));
+                        details.push((
+                            "MAC 地址",
+                            net.mac.clone().unwrap_or_else(|| "—".to_string()),
+                        ));
+                        NetInfo {
+                            label: net.label(),
+                            details,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // 平台明细不可用时退回 sysinfo 的活动网卡，至少不至于整段空白。
+        if nets.is_empty() {
+            nets = app
+                .networks()
+                .iter()
+                .map(|(name, data)| {
+                    let up = matches!(
+                        data.operational_state(),
+                        sysinfo::InterfaceOperationalState::Up
+                    );
+                    let mut details: Vec<(&'static str, String)> = vec![
+                        ("状态", if up { "已连接" } else { "未连接" }.to_string()),
+                        ("MAC 地址", data.mac_address().to_string()),
+                    ];
+                    let address = data
+                        .ip_networks()
+                        .first()
+                        .map(|ip| format!("{}/{}", ip.addr, ip.prefix));
+                    if let Some(address) = address {
+                        details.push(("IP 地址", address));
+                    }
+                    NetInfo {
+                        label: name.to_string_lossy().to_string(),
+                        details,
+                    }
+                })
+                .collect();
+        }
+
         BasicInfo {
             machine,
             subtitle,
@@ -497,6 +567,7 @@ impl BasicInfo {
             storage,
             monitors,
             sounds,
+            nets,
             firmware,
             battery,
         }
@@ -581,6 +652,16 @@ impl BasicInfo {
                     text.push_str(&format!("- {name}\n"));
                 } else {
                     text.push_str(&format!("- {}\n", join(name, vendor)));
+                }
+            }
+        }
+        if !self.nets.is_empty() {
+            text.push('\n');
+            text.push_str(&format!("【网卡】共 {} 个\n", self.nets.len()));
+            for net in &self.nets {
+                text.push_str(&format!("- {}\n", net.label));
+                for (key, value) in &net.details {
+                    text.push_str(&format!("    {key}：{value}\n"));
                 }
             }
         }

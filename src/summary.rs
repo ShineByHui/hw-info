@@ -213,6 +213,28 @@ impl NetAdapter {
             _ => name,
         }
     }
+
+    /// 无线网卡（按名称或连接名判断）；其余按有线网卡展示。
+    pub fn is_wireless(&self) -> bool {
+        let text = format!(
+            "{} {}",
+            self.name,
+            self.connection.as_deref().unwrap_or_default()
+        )
+        .to_uppercase();
+        ["WLAN", "WI-FI", "WIFI", "WIRELESS", "802.11", "AIRPORT", "无线"]
+            .iter()
+            .any(|keyword| text.contains(keyword))
+    }
+
+    /// 「无线网卡」/「有线网卡」。
+    pub fn kind_label(&self) -> &'static str {
+        if self.is_wireless() {
+            "无线网卡"
+        } else {
+            "有线网卡"
+        }
+    }
 }
 
 /// 一台机器的型号级明细。
@@ -366,13 +388,17 @@ impl Summary {
             .copied()
     }
 
-    /// 优先展示的网卡：已启用且不是虚拟网卡。
-    pub fn primary_net(&self) -> Option<&NetAdapter> {
-        let real: Vec<&NetAdapter> = self
-            .nets
+    /// 全部物理网卡（有线与无线），跳过虚拟网卡与蓝牙网络。
+    pub fn net_adapters(&self) -> Vec<&NetAdapter> {
+        self.nets
             .iter()
             .filter(|net| !is_virtual_net(&net.name))
-            .collect();
+            .collect()
+    }
+
+    /// 优先展示的网卡：已启用且不是虚拟网卡。
+    pub fn primary_net(&self) -> Option<&NetAdapter> {
+        let real = self.net_adapters();
         real.iter()
             .find(|net| net.enabled)
             .or_else(|| real.first())
@@ -548,7 +574,7 @@ fn collect() -> Option<Summary> {
         })
         .collect();
 
-    let nets: Vec<NetAdapter> = cim
+    let mut nets: Vec<NetAdapter> = cim
         .query("SELECT * FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE")
         .iter()
         .filter_map(|row| {
@@ -561,6 +587,10 @@ fn collect() -> Option<Summary> {
             })
         })
         .collect();
+    // 已启用的排前面；驱动重装后 WMI 可能保留同名残影（`#2`），按名称去重。
+    nets.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.name.cmp(&b.name)));
+    let mut seen = std::collections::HashSet::new();
+    nets.retain(|net| seen.insert(net.label()));
 
     let monitors = monitor_ns.as_ref().map(monitors).unwrap_or_default();
     let battery = battery(&cim, monitor_ns.as_ref());
@@ -908,11 +938,21 @@ fn is_virtual_net(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     [
         "TAP-WINDOWS",
+        "TAP-",
         "VIRTUAL",
         "BLUETOOTH",
         "蓝牙",
         "LOOPBACK",
         "VPN",
+        "WAN MINIPORT",
+        "TUNNEL",
+        "WIREGUARD",
+        "ZEROTIER",
+        "HYPER-V",
+        "VMWARE",
+        "VIRTUALBOX",
+        "DOCKER",
+        "PSEUDO",
     ]
     .iter()
     .any(|keyword| upper.contains(keyword))

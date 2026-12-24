@@ -654,6 +654,38 @@ fn basic_page(app: &mut HwApp, ui: &mut Ui<'_>, t: &Theme) {
         });
     });
 
+    // ---- 网络适配器 ----
+    ui.card().w(Sizing::FILL).children(|ui| {
+        card_title(
+            ui,
+            t,
+            IconName::Wifi,
+            t.accent_hover,
+            "网络适配器",
+            &format!("{} 个", info.nets.len()),
+        );
+        if info.nets.is_empty() {
+            ui.text("未读取到网卡信息")
+                .text_sm()
+                .text_color(t.muted_foreground);
+            return;
+        }
+        for (index, net) in info.nets.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            ui.text(net.label.clone())
+                .font_medium()
+                .text_size(13.0)
+                .truncate();
+            ui.grid_cols(2).w_fill().gap(10).children(|ui| {
+                for (key, value) in &net.details {
+                    kv(ui, t, key, value);
+                }
+            });
+        }
+    });
+
     // ---- 主板固件与电池 ----
     ui.row().w_fill().gap(14).items_stretch().children(|ui| {
         ui.card().w(Sizing::FILL).children(|ui| {
