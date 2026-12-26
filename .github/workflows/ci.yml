@@ -31,7 +31,9 @@ jobs:
         include:
           - { os: ubuntu-latest, label: Linux }
           - { os: windows-latest, label: Windows }
-          - { os: macos-latest, label: macOS }
+          # 固定 macos-15，不用 macos-latest：后者指向容量更小的 macos-26，
+          # 排队 15 分钟拿不到 runner 会被平台取消，整次检查变红。
+          - { os: macos-15, label: macOS }
 
     steps:
       - uses: actions/checkout@v4

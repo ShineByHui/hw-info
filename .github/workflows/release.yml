@@ -69,7 +69,10 @@ jobs:
         include:
           - { os: ubuntu-latest, label: Linux }
           - { os: windows-latest, label: Windows }
-          - { os: macos-latest, label: macOS }
+          # 固定 macos-15，不用 macos-latest：后者已指向容量更小的 macos-26，
+          # 排队 15 分钟拿不到 runner 会被平台取消（失败与取消都会让发版断掉）。
+          # 两者同为 arm64，产物架构不变；等 GitHub 容量变化再按需调整。
+          - { os: macos-15, label: macOS }
 
     steps:
       - uses: actions/checkout@v4
