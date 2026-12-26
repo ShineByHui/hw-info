@@ -25,6 +25,12 @@ on:
 permissions:
   contents: write
 
+# 按标签排队：同一个标签重复触发时等上一轮跑完，不取消正在进行的发布
+# （发版中途被取消会留下半成品）。不同标签的 group 不同，互不影响。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # 版本号不一致就停在这里，不浪费三个系统的打包时间。
   # 对齐项目约定：Cargo.toml、Cargo.lock、README「版本」一节三处同步。
