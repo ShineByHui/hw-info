@@ -234,4 +234,4 @@ cargo test -- --ignored --nocapture
 
 ## 版本
 
-v0.1.23
+v0.1.28
