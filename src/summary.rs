@@ -35,9 +35,15 @@ pub struct MemoryModule {
 
 impl MemoryModule {
     /// 厂商与代际信息，例如 `英睿达 DDR5-5600`。
+    ///
+    /// 主板把 SMBIOS 的厂商字段填成 `Unknown` 时，退回按料号前缀识别品牌。
     pub fn spec(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(vendor) = &self.vendor {
+        let vendor = self
+            .vendor
+            .as_deref()
+            .or_else(|| self.part.as_deref().and_then(part_vendor));
+        if let Some(vendor) = vendor {
             parts.push(vendor_cn(vendor));
         }
         match (&self.generation, self.rated_mhz.or(self.actual_mhz)) {
@@ -950,11 +956,31 @@ pub fn clean(name: &str) -> String {
     text.trim().to_string()
 }
 
+/// 厂商字段缺失时按规格料号前缀兜底识别内存品牌。
+///
+/// 部分主板（如微星 PRO B650M-E）的 SMBIOS 内存条 `Manufacturer` 直接填
+/// `Unknown`，SPD 里的真实模组厂商名没有被转写过来；这时只能靠料号前缀判断。
+/// 只收录能确认归属的前缀，拿不准的一律返回 `None`，不猜品牌。
+pub fn part_vendor(part: &str) -> Option<&'static str> {
+    let upper = part.trim().to_ascii_uppercase();
+    const PREFIXES: [(&str, &str); 2] = [
+        // 西安紫光国芯（UniIC / 云彣 UniWhen）的模组料号，如 UWA16GU03APA-56。
+        ("UWA", "紫光国芯"),
+        // 英睿达（Crucial）CT 系列，如 CT16G56C46S5.M8G1。
+        ("CT", "英睿达"),
+    ];
+    PREFIXES
+        .iter()
+        .find(|(prefix, _)| upper.starts_with(prefix))
+        .map(|(_, vendor)| *vendor)
+}
+
 /// 常见厂商的中文名，未知时原样返回。
 pub fn vendor_cn(vendor: &str) -> String {
     let key = vendor.trim().to_ascii_uppercase();
     let name = match key.as_str() {
         "COLORFUL" | "COLORFUL TECHNOLOGY" => "七彩虹",
+        "XI'AN UNIIC SEMICONDUCTORS" | "UNIIC" | "UNIWHEN" | "紫光国芯" => "紫光国芯",
         // APP 是 EDID 里的 PnP 厂商码，苹果显示器用它。
         "APPLE" | "APPLE INC." | "APP" => "苹果",
         "INTEL" | "INTEL(R) CORPORATION" | "GENUINEINTEL" => "英特尔",
@@ -1138,6 +1164,31 @@ mod tests {
         assert_eq!(memory_generation(34), Some("DDR5"));
         assert_eq!(memory_generation(26), Some("DDR4"));
         assert_eq!(memory_generation(99), None);
+    }
+
+    #[test]
+    fn infers_memory_vendor_from_part_number() {
+        // 微星 PRO B650M-E 把这条紫光国芯 DDR5 的 Manufacturer 填成了 Unknown。
+        let module = MemoryModule {
+            part: Some("UWA16GU03APA-56".to_string()),
+            generation: Some("DDR5".to_string()),
+            rated_mhz: Some(5600),
+            size: Some(16 * 1024 * 1024 * 1024),
+            ..Default::default()
+        };
+        assert_eq!(module.spec(), "紫光国芯 DDR5-5600");
+        assert_eq!(module.label(), "紫光国芯 DDR5-5600 16.0 GB");
+
+        // 厂商字段有值时优先用字段本身，不被料号覆盖。
+        let known = MemoryModule {
+            vendor: Some("Kingston".to_string()),
+            part: Some("UWA16GU03APA-56".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(known.spec(), "金士顿");
+
+        assert_eq!(part_vendor("M471A1K43DB1"), None);
+        assert_eq!(part_vendor("CT16G56C46S5.M8G1"), Some("英睿达"));
     }
 
     /// 真实调用一次 WMI，验证 COM 调用与字段解析在本机可用。
